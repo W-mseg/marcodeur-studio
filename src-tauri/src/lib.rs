@@ -769,8 +769,11 @@ fn cmd_youtube_auth_status(state: State<'_, AppState>) -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn cmd_youtube_connect(state: State<'_, AppState>) -> Result<String, String> {
-    youtube::start_oauth_flow(&state).await
+async fn cmd_youtube_connect(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    youtube::start_oauth_flow(&app, &state).await
 }
 
 #[tauri::command]

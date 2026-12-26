@@ -4,8 +4,9 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
+use tauri::AppHandle;
+use tauri_plugin_opener::OpenerExt;
 
-const REDIRECT_URI: &str = "http://127.0.0.1:48921/oauth2callback";
 const SCOPE: &str = "https://www.googleapis.com/auth/youtube.upload";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,13 +86,24 @@ mod tests {
 
         assert!(parse_client_secret_json(r#"{"other":{}}"#).is_err());
     }
+
+    #[test]
+    fn test_build_oauth_url() {
+        let url = build_oauth_url("123.apps.googleusercontent.com", "http://127.0.0.1:51234");
+        assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+        assert!(url.contains("client_id=123.apps.googleusercontent.com"));
+        assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A51234"));
+        assert!(url.contains("response_type=code"));
+        assert!(url.contains("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fyoutube.upload"));
+        assert!(url.contains("access_type=offline"));
+    }
 }
 
-pub fn build_oauth_url(client_id: &str) -> String {
+pub fn build_oauth_url(client_id: &str, redirect_uri: &str) -> String {
     format!(
         "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent",
         urlencoding::encode(client_id.trim()),
-        urlencoding::encode(REDIRECT_URI),
+        urlencoding::encode(redirect_uri),
         urlencoding::encode(SCOPE),
     )
 }
@@ -130,69 +142,84 @@ fn resolve_oauth_credentials(state: &AppState) -> Result<(String, String), Strin
     Ok((client_id, client_secret))
 }
 
-pub async fn start_oauth_flow(state: &AppState) -> Result<String, String> {
+pub async fn start_oauth_flow(app: &AppHandle, state: &AppState) -> Result<String, String> {
     let (client_id, client_secret) = resolve_oauth_credentials(state)?;
 
-    let listener = TcpListener::bind("127.0.0.1:48921")
-        .map_err(|e| format!("Port loopback 48921 occupé: {e}"))?;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Port loopback local indisponible: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Lecture port loopback OAuth: {e}"))?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}");
     listener
         .set_nonblocking(false)
         .map_err(|e| format!("Config socket OAuth: {e}"))?;
 
-    let auth_url = build_oauth_url(&client_id);
+    let auth_url = build_oauth_url(&client_id, &redirect_uri);
 
-    // Ouvre le navigateur par défaut de l'utilisateur
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", &auth_url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(&auth_url).spawn();
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(&auth_url).spawn();
+    // Ouvre le navigateur nativement (ShellExecuteW sur Windows — zéro cmd.exe, zéro troncature sur '&')
+    app.opener()
+        .open_url(&auth_url, None::<&str>)
+        .map_err(|e| format!("Ouverture navigateur impossible: {e}"))?;
 
     let code = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let (mut stream, _) = listener
-            .accept()
-            .map_err(|e| format!("Attente callback OAuth: {e}"))?;
-        let mut buffer = [0u8; 4096];
-        let n = stream
-            .read(&mut buffer)
-            .map_err(|e| format!("Lecture callback OAuth: {e}"))?;
-        let req = String::from_utf8_lossy(&buffer[..n]);
-        let first_line = req.lines().next().unwrap_or("");
-        let path = first_line.split_whitespace().nth(1).unwrap_or("");
-        let query = path.split('?').nth(1).unwrap_or("");
+        for _ in 0..5 {
+            let (mut stream, _) = listener
+                .accept()
+                .map_err(|e| format!("Attente callback OAuth: {e}"))?;
+            let mut buffer = [0u8; 4096];
+            let n = stream
+                .read(&mut buffer)
+                .map_err(|e| format!("Lecture callback OAuth: {e}"))?;
+            let req = String::from_utf8_lossy(&buffer[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("");
 
-        let mut found_code = None;
-        for pair in query.split('&') {
-            if let Some(val) = pair.strip_prefix("code=") {
-                found_code = Some(
-                    urlencoding::decode(val)
-                        .map(|c| c.into_owned())
-                        .unwrap_or_else(|_| val.to_string()),
-                );
-                break;
+            // Ignore les requêtes secondaires type /favicon.ico
+            if path.starts_with("/favicon") {
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+
+            let query = path.split('?').nth(1).unwrap_or("");
+            let mut found_code = None;
+            let mut found_error = None;
+            for pair in query.split('&') {
+                if let Some(val) = pair.strip_prefix("code=") {
+                    found_code = Some(
+                        urlencoding::decode(val)
+                            .map(|c| c.into_owned())
+                            .unwrap_or_else(|_| val.to_string()),
+                    );
+                } else if let Some(val) = pair.strip_prefix("error=") {
+                    found_error = Some(
+                        urlencoding::decode(val)
+                            .map(|c| c.into_owned())
+                            .unwrap_or_else(|_| val.to_string()),
+                    );
+                }
+            }
+
+            let html = if found_code.is_some() {
+                "<html><body style='background:#09090b;color:#f4f4f5;font-family:sans-serif;text-align:center;padding:48px'><h1>Connexion YouTube réussie !</h1><p>Tu peux fermer cet onglet et revenir sur Marcodeur Studio.</p></body></html>"
+            } else {
+                "<html><body style='background:#09090b;color:#fca5a5;font-family:sans-serif;text-align:center;padding:48px'><h1>Connexion annulée</h1><p>Tu peux fermer cet onglet et réessayer dans Marcodeur Studio.</p></body></html>"
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                html.len(),
+                html
+            );
+            let _ = stream.write_all(response.as_bytes());
+            if let Some(code) = found_code {
+                return Ok(code);
+            }
+            if let Some(err) = found_error {
+                return Err(format!("Autorisation Google refusée ({err})."));
             }
         }
-
-        let html = if found_code.is_some() {
-            "<html><body style='background:#09090b;color:#f4f4f5;font-family:sans-serif;text-align:center;padding:48px'><h1>Connexion YouTube réussie !</h1><p>Tu peux fermer cet onglet et revenir sur Marcodeur Studio.</p></body></html>"
-        } else {
-            "<html><body style='background:#09090b;color:#fca5a5;font-family:sans-serif;text-align:center;padding:48px'><h1>Connexion annulée</h1><p>Aucun code OAuth reçu.</p></body></html>"
-        };
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            html.len(),
-            html
-        );
-        let _ = stream.write_all(response.as_bytes());
-        found_code.ok_or_else(|| "Autorisation OAuth annulée ou sans code.".to_string())
+        Err("Autorisation OAuth annulée ou sans code.".to_string())
     })
     .await
     .map_err(|e| format!("Tâche OAuth: {e}"))??;
@@ -204,7 +231,7 @@ pub async fn start_oauth_flow(state: &AppState) -> Result<String, String> {
             ("code", code.as_str()),
             ("client_id", client_id.trim()),
             ("client_secret", client_secret.trim()),
-            ("redirect_uri", REDIRECT_URI),
+            ("redirect_uri", redirect_uri.as_str()),
             ("grant_type", "authorization_code"),
         ])
         .send()
