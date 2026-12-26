@@ -1,0 +1,18 @@
+# Node / Vite
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Updater private keys (NE JAMAIS COMMITTER)
+*.key
+*.key.pub
+marcodeur-updater.key
+marcodeur-updater.key.pub
+
+# Local app data
+data/

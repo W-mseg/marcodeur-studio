@@ -1,0 +1,159 @@
+export interface Source {
+  id: string;
+  name: string;
+  url: string;
+  kind: string;
+  enabled: boolean;
+}
+
+export interface NewsItem {
+  id: string;
+  source_name: string;
+  title: string;
+  url: string;
+  summary: string;
+  published_at: string;
+  ai_category: string | null;
+  ai_score: number | null;
+  ai_angle: string | null;
+  created_at: string;
+}
+
+export interface FetchReport {
+  sources_checked: number;
+  new_items: number;
+  errors: string[];
+}
+
+export interface SkillInfo {
+  id: string;
+  label: string;
+  description: string;
+  content: string;
+}
+
+export interface IngestionLog {
+  id: string;
+  target_skill: string;
+  raw_input: string;
+  distilled_summary: string;
+  created_at: string;
+}
+
+export interface StoryboardScene {
+  id: string;
+  label: string;
+  visualType: string;
+  narration: string;
+  overlayText?: string;
+  affiliateTag?: string | null;
+  shortCandidate?: boolean;
+}
+
+export interface ClipEntry {
+  id: string;
+  label: string;
+  original_path: string;
+  proxy_path: string | null;
+  kind: string;
+}
+
+export interface YouTubeMeta {
+  altTitles?: string[];
+  youtubeDescription?: string;
+  tags?: string[];
+  privacyStatus?: string;
+  notifySubscribers?: boolean;
+}
+
+export interface Project {
+  id: string;
+  title: string;
+  topic: string;
+  status: string;
+  script: string;
+  storyboard_json: string;
+  youtube_meta_json: string;
+  audio_path: string | null;
+  words_json_path: string | null;
+  clips_json: string;
+  timeline_path: string | null;
+  thumbnail_path: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UsageEntry {
+  id: string;
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  estimated_eur: number;
+  created_at: string;
+}
+
+export interface UsageSummary {
+  month_eur: number;
+  budget_cap_eur: number;
+  calls_this_month: number;
+  recent: UsageEntry[];
+}
+
+export interface AiTextResponse {
+  text: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  estimated_eur: number;
+}
+
+export interface GeneratedImageResponse {
+  path: string;
+  data_url: string;
+  model: string;
+  estimated_eur: number;
+}
+
+export interface VoiceoverResult {
+  audio_path: string;
+  words_json_path: string;
+  word_count: number;
+  duration_sec: number;
+}
+
+export interface ElevenVoice {
+  voice_id: string;
+  name: string;
+  category: string;
+  preview_url: string | null;
+}
+
+export interface PrepReport {
+  normalized_audio: string | null;
+  proxies_created: number;
+  logs: string[];
+}
+
+export interface RenderResult {
+  command: string;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface YouTubeUploadResponse {
+  video_id: string;
+  watch_url: string;
+  thumbnail_uploaded: boolean;
+}
+
+export type TabId =
+  | "radar"
+  | "skills"
+  | "script"
+  | "audio"
+  | "montage"
+  | "miniatures"
+  | "youtube"
+  | "settings";
