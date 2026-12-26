@@ -7,6 +7,7 @@ import {
   ArrowDownToLine,
   AudioLines,
   BookOpen,
+  Box,
   Coins,
   Film,
   Image,
@@ -23,6 +24,7 @@ import { RadarView } from "./components/RadarView";
 import { SkillsView } from "./components/SkillsView";
 import { ScriptView } from "./components/ScriptView";
 import { AudioView } from "./components/AudioView";
+import { Animations3DView } from "./components/Animations3DView";
 import { MontageView } from "./components/MontageView";
 import { ThumbnailView } from "./components/ThumbnailView";
 import { YouTubeView } from "./components/YouTubeView";
@@ -33,6 +35,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Radar }> = [
   { id: "skills", label: "Ingestion & Skills", icon: BookOpen },
   { id: "script", label: "Atelier Script", icon: ScrollText },
   { id: "audio", label: "Audio (ElevenLabs)", icon: AudioLines },
+  { id: "animations3d", label: "Animations 3D", icon: Box },
   { id: "montage", label: "Montage (Remotion)", icon: Film },
   { id: "miniatures", label: "Miniatures", icon: Image },
   { id: "youtube", label: "YouTube", icon: Youtube },
@@ -47,7 +50,7 @@ export default function App() {
   const [usage, setUsage] = useState<UsageSummary | null>(null);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("0.1.1");
+  const [appVersion, setAppVersion] = useState("0.1.2");
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
 
@@ -293,6 +296,13 @@ export default function App() {
               <AudioView
                 project={activeProject}
                 onRefreshProjects={() => refreshProjects()}
+              />
+            )}
+            {tab === "animations3d" && (
+              <Animations3DView
+                project={activeProject}
+                onRefreshProjects={() => refreshProjects()}
+                onUsageChanged={refreshUsage}
               />
             )}
             {tab === "montage" && (

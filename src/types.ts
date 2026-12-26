@@ -81,6 +81,27 @@ export interface Project {
   thumbnail_path: string | null;
   created_at: string;
   updated_at: string;
+  animations_3d_json: string;
+}
+
+export interface Animation3DProposal {
+  sceneId: string;
+  sceneLabel: string;
+  conceptTitle: string;
+  engine: "remotion-three" | "tripo-glb-showcase" | "blender-python";
+  cameraMove: string;
+  lighting: string;
+  tripoAssetIdea: string;
+  durationSec: number;
+  promptDetails: string;
+  generatedCode?: string;
+  codeFormat?: "tsx" | "py";
+  savedPath?: string;
+}
+
+export interface Generated3DCode {
+  code: string;
+  saved_path: string;
 }
 
 export interface UsageEntry {
@@ -153,6 +174,7 @@ export type TabId =
   | "skills"
   | "script"
   | "audio"
+  | "animations3d"
   | "montage"
   | "miniatures"
   | "youtube"

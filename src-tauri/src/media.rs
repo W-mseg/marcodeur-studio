@@ -49,7 +49,7 @@ fn load_project(state: &AppState, project_id: &str) -> Result<Project, String> {
     conn.query_row(
         "SELECT id, title, topic, status, script, storyboard_json, youtube_meta_json,
                 audio_path, words_json_path, clips_json, timeline_path, thumbnail_path,
-                created_at, updated_at
+                created_at, updated_at, animations_3d_json
          FROM projects WHERE id = ?1",
         params![project_id],
         row_to_project,
@@ -204,6 +204,8 @@ pub fn export_remotion_timeline(state: &AppState, project_id: &str) -> Result<St
     let storyboard: Value =
         serde_json::from_str(&project.storyboard_json).unwrap_or_else(|_| json!([]));
     let clips: Vec<ClipEntry> = serde_json::from_str(&project.clips_json).unwrap_or_default();
+    let animations_3d: Value =
+        serde_json::from_str(&project.animations_3d_json).unwrap_or_else(|_| json!([]));
 
     let norm_audio = proj_dir.join("voiceover_norm.mp3");
     let audio_for_timeline = if norm_audio.exists() {
@@ -244,6 +246,7 @@ pub fn export_remotion_timeline(state: &AppState, project_id: &str) -> Result<St
         },
         "clips": clips,
         "storyboard": storyboard,
+        "animations3d": animations_3d,
         "exportedAt": Utc::now().to_rfc3339()
     });
 
@@ -272,6 +275,45 @@ pub fn export_remotion_timeline(state: &AppState, project_id: &str) -> Result<St
     }
 
     Ok(timeline_str)
+}
+
+pub fn save_3d_animation_code(
+    state: &AppState,
+    project_id: &str,
+    scene_id: &str,
+    extension: &str,
+    code: &str,
+) -> Result<String, String> {
+    let safe_id: String = scene_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let safe_id = if safe_id.is_empty() { "scene" } else { &safe_id };
+    let ext = if extension == "py" { "py" } else { "tsx" };
+    let filename = format!("Scene_{safe_id}.{ext}");
+
+    let anim_dir = state.projects_dir.join(project_id).join("animations_3d");
+    std::fs::create_dir_all(&anim_dir)
+        .map_err(|e| format!("Création dossier animations_3d: {e}"))?;
+    let file_path = anim_dir.join(&filename);
+    std::fs::write(&file_path, code).map_err(|e| format!("Écriture fichier 3D: {e}"))?;
+
+    if ext == "tsx" {
+        let remotion_dir = {
+            let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+            get_setting(&conn, "remotion_dir")?
+        };
+        if !remotion_dir.trim().is_empty() {
+            let rem_anim_dir = PathBuf::from(remotion_dir.trim())
+                .join("src")
+                .join("animations_3d");
+            if std::fs::create_dir_all(&rem_anim_dir).is_ok() {
+                let _ = std::fs::write(rem_anim_dir.join(&filename), code);
+            }
+        }
+    }
+
+    Ok(file_path.to_string_lossy().to_string())
 }
 
 pub fn build_colab_notebook_json(project_title: &str, timeline_filename: &str) -> Value {

@@ -30,6 +30,11 @@ const VALID_SKILLS: &[(&str, &str, &str)] = &[
         "Skill Miniatures",
         "Direction artistique, contraste, typographie, règles de texte court et concepts CTR.",
     ),
+    (
+        "animations_3d",
+        "Skill Animations 3D",
+        "Direction 3D (Remotion Three.js, assets .glb TripoAI, caméras, lumières et Blender).",
+    ),
 ];
 
 fn default_skill_content(id: &str) -> &'static str {
@@ -118,6 +123,23 @@ Repérer les actualités, outils, mises à jour et polémiques à fort potentiel
 1. **Avant / Après** (flèche jaune ou cyan entre brut et rendu final).
 2. **Temps record** (`EN 10 MIN`, `0 €`, `BOSS 3D`).
 3. **Polémique / Choc** (`LA FIN ?`, `TROP LOIN ?`, `BANNIS ?`).
+"#
+        }
+        "animations_3d" => {
+            r#"# Skill Animations 3D — marcodeur
+
+## Direction Artistique 3D
+- **Palette signature** : fond sombre charbon (`#09090b`), rim light **Cyan (`#22d3ee`)**, key light **Violet (`#8b5cf6`)**, accents **Émeraude (`#34d399`)** pour les validations.
+- **Ambiance** : studio tech / jeu vidéo moderne, reflets métalliques propres, sol grille subtile ou brouillard atmosphérique léger.
+
+## Règles techniques Remotion Three.js (`@remotion/three`)
+- **100 % déterministe** : toutes les positions, rotations, échelles et opacités doivent être pilotées par `useCurrentFrame()` + `interpolate()` / `spring()`.
+- Toujours prévoir un **fallback procédural** (géométrie stylisée / wireframe) si aucun fichier `.glb` TripoAI n'est branché.
+- Caméra fluide (travelling lent, orbit léger 10–25°, léger tilt dramatique pour les boss/hooks).
+
+## Intégration TripoAI & Blender
+- Pour chaque scène où un modèle 3D peut briller, proposer un **prompt court et précis** d'asset à générer dans **TripoAI** (export `.glb`).
+- Utiliser **Blender Python (`bpy`)** uniquement pour les plans cinématiques lourds (rendu hors-ligne GPU distant).
 "#
         }
         _ => "# Skill personnalisé\n",
@@ -210,7 +232,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("marcodeur_skills_test_{}", uuid::Uuid::new_v4()));
         seed_default_skills(&tmp).expect("seed");
         let list = list_skills(&tmp).expect("list");
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 5);
 
         let updated = "# Skill Script\nTest personnalisé";
         save_skill(&tmp, "script", updated).expect("save");

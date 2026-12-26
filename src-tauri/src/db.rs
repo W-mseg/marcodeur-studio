@@ -53,6 +53,7 @@ pub struct Project {
     pub thumbnail_path: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub animations_3d_json: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,7 +146,8 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
             timeline_path TEXT,
             thumbnail_path TEXT,
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            animations_3d_json TEXT NOT NULL DEFAULT '[]'
         );
 
         CREATE TABLE IF NOT EXISTS ingestion_logs (
@@ -167,7 +169,14 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
         );
         ",
     )
-    .map_err(|e| format!("Création schéma SQLite: {e}"))
+    .map_err(|e| format!("Création schéma SQLite: {e}"))?;
+
+    // Migration douce pour les bases existantes sans colonne animations_3d_json
+    let _ = conn.execute(
+        "ALTER TABLE projects ADD COLUMN animations_3d_json TEXT NOT NULL DEFAULT '[]'",
+        [],
+    );
+    Ok(())
 }
 
 fn seed_defaults(conn: &Connection) -> Result<(), String> {
@@ -188,6 +197,7 @@ fn seed_defaults(conn: &Connection) -> Result<(), String> {
         ("aws_region", "eu-west-3"),
         ("aws_serve_url", ""),
         ("aws_composition", "Main"),
+        ("claude_cli_model", ""),
         ("youtube_client_id", ""),
         ("youtube_client_secret", ""),
         ("youtube_channel_name", "marcodeur"),
@@ -350,6 +360,7 @@ pub fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         thumbnail_path: row.get(11)?,
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
+        animations_3d_json: row.get(14).unwrap_or_else(|_| "[]".to_string()),
     })
 }
 

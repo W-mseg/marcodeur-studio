@@ -1,3 +1,4 @@
+mod claude_cli;
 mod db;
 mod elevenlabs;
 mod feeds;
@@ -163,6 +164,128 @@ fn cmd_run_remote_render_mode(
     mode: String,
 ) -> Result<RenderResult, String> {
     media::run_remote_render_mode(&state, &project_id, &mode)
+}
+
+#[tauri::command]
+fn cmd_check_claude_cli() -> Result<String, String> {
+    claude_cli::check_claude_cli()
+}
+
+#[tauri::command]
+fn cmd_build_3d_proposals_prompt(
+    state: State<'_, AppState>,
+    project_title: String,
+    storyboard_json: String,
+) -> Result<String, String> {
+    let skill_3d = read_skill(&state.skills_dir, "animations_3d")?;
+    Ok(claude_cli::build_3d_proposals_prompt(
+        &skill_3d,
+        &project_title,
+        &storyboard_json,
+    ))
+}
+
+#[tauri::command]
+async fn cmd_generate_3d_proposals(
+    state: State<'_, AppState>,
+    project_title: String,
+    storyboard_json: String,
+    provider: String,
+) -> Result<String, String> {
+    let prompt = cmd_build_3d_proposals_prompt(state.clone(), project_title, storyboard_json)?;
+    if provider == "gemini" {
+        let resp = generate_text(&state, &prompt, 0.5).await?;
+        Ok(strip_json_fence(&resp.text).to_string())
+    } else {
+        let model = {
+            let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+            get_setting(&conn, "claude_cli_model")?
+        };
+        let raw = claude_cli::run_claude_prompt(prompt, Some(model)).await?;
+        Ok(strip_json_fence(&raw).to_string())
+    }
+}
+
+#[tauri::command]
+fn cmd_build_3d_code_prompt(
+    state: State<'_, AppState>,
+    scene_json: String,
+    proposal_json: String,
+    code_format: String,
+) -> Result<String, String> {
+    let skill_3d = read_skill(&state.skills_dir, "animations_3d")?;
+    Ok(claude_cli::build_3d_code_prompt(
+        &skill_3d,
+        &scene_json,
+        &proposal_json,
+        &code_format,
+    ))
+}
+
+#[derive(serde::Serialize)]
+struct Generated3DCode {
+    code: String,
+    saved_path: String,
+}
+
+fn strip_code_fence(raw: &str) -> String {
+    let t = raw.trim();
+    if let Some(after_open) = t.strip_prefix("```") {
+        let body = match after_open.find('\n') {
+            Some(idx) => &after_open[idx + 1..],
+            None => after_open,
+        };
+        body.trim_end().trim_end_matches("```").trim().to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+#[tauri::command]
+async fn cmd_generate_3d_code(
+    state: State<'_, AppState>,
+    project_id: String,
+    scene_id: String,
+    scene_json: String,
+    proposal_json: String,
+    code_format: String,
+    provider: String,
+) -> Result<Generated3DCode, String> {
+    let prompt = cmd_build_3d_code_prompt(state.clone(), scene_json, proposal_json, code_format.clone())?;
+    let raw = if provider == "gemini" {
+        generate_text(&state, &prompt, 0.3).await?.text
+    } else {
+        let model = {
+            let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+            get_setting(&conn, "claude_cli_model")?
+        };
+        claude_cli::run_claude_prompt(prompt, Some(model)).await?
+    };
+
+    let code = strip_code_fence(&raw);
+    let ext = if code_format == "blender-python" || code_format == "py" {
+        "py"
+    } else {
+        "tsx"
+    };
+    let saved_path = media::save_3d_animation_code(&state, &project_id, &scene_id, ext, &code)?;
+    Ok(Generated3DCode { code, saved_path })
+}
+
+#[tauri::command]
+fn cmd_save_project_animations_3d(
+    state: State<'_, AppState>,
+    project_id: String,
+    animations_3d_json: String,
+) -> Result<(), String> {
+    let now = Utc::now().to_rfc3339();
+    let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+    conn.execute(
+        "UPDATE projects SET animations_3d_json = ?1, updated_at = ?2 WHERE id = ?3",
+        params![animations_3d_json, now, project_id],
+    )
+    .map_err(|e| format!("Sauvegarde animations 3D: {e}"))?;
+    Ok(())
 }
 
 // --- Sources & News Radar ---
@@ -350,7 +473,7 @@ fn cmd_list_projects(state: State<'_, AppState>) -> Result<Vec<Project>, String>
         .prepare(
             "SELECT id, title, topic, status, script, storyboard_json, youtube_meta_json,
                     audio_path, words_json_path, clips_json, timeline_path, thumbnail_path,
-                    created_at, updated_at
+                    created_at, updated_at, animations_3d_json
              FROM projects ORDER BY updated_at DESC",
         )
         .map_err(|e| format!("Prepare projects: {e}"))?;
@@ -395,6 +518,7 @@ fn cmd_create_project(
         thumbnail_path: None,
         created_at: now.clone(),
         updated_at: now,
+        animations_3d_json: "[]".to_string(),
     })
 }
 
@@ -695,6 +819,12 @@ pub fn run() {
             cmd_import_env_file,
             cmd_generate_colab_notebook,
             cmd_run_remote_render_mode,
+            cmd_check_claude_cli,
+            cmd_build_3d_proposals_prompt,
+            cmd_generate_3d_proposals,
+            cmd_build_3d_code_prompt,
+            cmd_generate_3d_code,
+            cmd_save_project_animations_3d,
             cmd_list_sources,
             cmd_add_source,
             cmd_delete_source,
