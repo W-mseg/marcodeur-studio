@@ -123,26 +123,6 @@ export function SettingsView({ settings, usage, onSaveSettings }: SettingsViewPr
     }
   }
 
-  async function handleImportYoutubeJson() {
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: "Google OAuth JSON", extensions: ["json"] }],
-    });
-    if (typeof selected !== "string") return;
-    setBusy("yt_json");
-    try {
-      const clientId = await invoke<string>("cmd_import_youtube_json", { path: selected });
-      const refreshed = await invoke<Record<string, string>>("cmd_get_settings");
-      setForm(refreshed);
-      await onSaveSettings(refreshed);
-      setStatus(`client_secret.json importé (${clientId.slice(0, 24)}…). Clique maintenant sur Connecter ma chaîne.`);
-    } catch (e) {
-      setStatus(`Erreur import JSON YouTube : ${e}`);
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function handleConnectYoutube() {
     setBusy("yt_oauth");
     setStatus("Ouverture de Google OAuth2 dans ton navigateur…");
@@ -182,7 +162,6 @@ export function SettingsView({ settings, usage, onSaveSettings }: SettingsViewPr
   const selectedVoice = voices.find((v) => v.voice_id === form.elevenlabs_voice_id);
   const geminiOk = Boolean(form.gemini_api_key?.trim());
   const elevenOk = Boolean(form.elevenlabs_api_key?.trim());
-  const ytConfigured = Boolean(form.youtube_client_id?.trim() && form.youtube_client_secret?.trim());
 
   const StatusDot = ({ ok }: { ok: boolean }) => (
     <span
@@ -350,7 +329,7 @@ export function SettingsView({ settings, usage, onSaveSettings }: SettingsViewPr
           </div>
         </div>
 
-        {/* 3. YouTube OAuth */}
+        {/* 3. YouTube OAuth 1-Click */}
         <div className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm font-semibold text-white">
@@ -360,35 +339,25 @@ export function SettingsView({ settings, usage, onSaveSettings }: SettingsViewPr
             <StatusDot ok={ytConnected} />
           </div>
           <p className="text-[11px] text-zinc-400">
-            Télécharge le <code className="text-zinc-200">client_secret.json</code> depuis Google
-            Cloud Console (URI : <code className="text-zinc-300">http://127.0.0.1:48921/oauth2callback</code>),
-            importe-le, puis connecte ta chaîne en 1 clic.
+            Connecte directement ta chaîne YouTube en 1 clic avec Google — aucun fichier à importer.
           </p>
           <div className="flex flex-wrap gap-2">
             <button
-              disabled={busy === "yt_json"}
-              onClick={handleImportYoutubeJson}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700"
-            >
-              <FileUp className="h-3.5 w-3.5" />
-              Importer client_secret.json
-            </button>
-            <button
-              disabled={busy === "yt_oauth" || !ytConfigured}
+              disabled={busy === "yt_oauth"}
               onClick={handleConnectYoutube}
-              className="flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-40"
+              className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-40 ${
+                ytConnected
+                  ? "bg-emerald-600 hover:bg-emerald-500"
+                  : "bg-red-600 hover:bg-red-500"
+              }`}
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
-              {ytConnected ? "Chaîne connectée (renouveler)" : "Connecter ma chaîne"}
+              {busy === "yt_oauth"
+                ? "Connexion en cours…"
+                : ytConnected
+                  ? "Chaîne connectée (renouveler)"
+                  : "Se connecter avec Google"}
             </button>
-          </div>
-          <div className="text-[10px] text-zinc-500">
-            Client OAuth :{" "}
-            {ytConfigured ? (
-              <span className="font-mono text-emerald-300">configuré</span>
-            ) : (
-              <span>non importé</span>
-            )}
           </div>
         </div>
 

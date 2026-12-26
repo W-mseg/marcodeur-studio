@@ -96,8 +96,8 @@ pub fn build_oauth_url(client_id: &str) -> String {
     )
 }
 
-pub async fn start_oauth_flow(state: &AppState) -> Result<String, String> {
-    let (client_id, client_secret) = {
+fn resolve_oauth_credentials(state: &AppState) -> Result<(String, String), String> {
+    let (db_id, db_secret) = {
         let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
         (
             get_setting(&conn, "youtube_client_id")?,
@@ -105,9 +105,33 @@ pub async fn start_oauth_flow(state: &AppState) -> Result<String, String> {
         )
     };
 
-    if client_id.trim().is_empty() || client_secret.trim().is_empty() {
-        return Err("Client ID et Client Secret Google OAuth2 requis dans Réglages.".to_string());
+    let client_id = if !db_id.trim().is_empty() {
+        db_id.trim().to_string()
+    } else {
+        option_env!("MARCODEUR_YOUTUBE_CLIENT_ID")
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+
+    let client_secret = if !db_secret.trim().is_empty() {
+        db_secret.trim().to_string()
+    } else {
+        option_env!("MARCODEUR_YOUTUBE_CLIENT_SECRET")
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Err("Identifiants OAuth YouTube absents dans ce build.".to_string());
     }
+
+    Ok((client_id, client_secret))
+}
+
+pub async fn start_oauth_flow(state: &AppState) -> Result<String, String> {
+    let (client_id, client_secret) = resolve_oauth_credentials(state)?;
 
     let listener = TcpListener::bind("127.0.0.1:48921")
         .map_err(|e| format!("Port loopback 48921 occupé: {e}"))?;
@@ -207,13 +231,10 @@ pub async fn start_oauth_flow(state: &AppState) -> Result<String, String> {
 }
 
 async fn refresh_access_token(state: &AppState) -> Result<String, String> {
-    let (client_id, client_secret, refresh_token) = {
+    let (client_id, client_secret) = resolve_oauth_credentials(state)?;
+    let refresh_token = {
         let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
-        (
-            get_setting(&conn, "youtube_client_id")?,
-            get_setting(&conn, "youtube_client_secret")?,
-            get_setting(&conn, "youtube_refresh_token")?,
-        )
+        get_setting(&conn, "youtube_refresh_token")?
     };
     if refresh_token.trim().is_empty() {
         return Err("Compte YouTube non connecté. Clique d'abord sur 'Connecter ma chaîne'.".to_string());

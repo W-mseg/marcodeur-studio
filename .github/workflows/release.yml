@@ -39,6 +39,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          MARCODEUR_YOUTUBE_CLIENT_ID: ${{ secrets.MARCODEUR_YOUTUBE_CLIENT_ID }}
+          MARCODEUR_YOUTUBE_CLIENT_SECRET: ${{ secrets.MARCODEUR_YOUTUBE_CLIENT_SECRET }}
         with:
           tagName: v__VERSION__
           releaseName: "Marcodeur Studio v__VERSION__"
