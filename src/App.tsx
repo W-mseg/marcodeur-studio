@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import {
@@ -46,6 +47,7 @@ export default function App() {
   const [usage, setUsage] = useState<UsageSummary | null>(null);
 
   // Auto-updater state
+  const [appVersion, setAppVersion] = useState("0.1.1");
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
 
@@ -74,6 +76,7 @@ export default function App() {
   }
 
   useEffect(() => {
+    getVersion().then(setAppVersion).catch(() => {});
     refreshProjects().catch(() => {});
     refreshSettings().catch(() => {});
     refreshUsage().catch(() => {});
@@ -121,7 +124,7 @@ export default function App() {
     try {
       const update = await check();
       if (!update) {
-        setUpdateMsg("Tu es déjà à jour (v0.1.0).");
+        setUpdateMsg(`Tu es déjà à jour (v${appVersion}).`);
         return;
       }
       setUpdateMsg(`Mise à jour v${update.version} trouvée — téléchargement…`);
@@ -160,7 +163,7 @@ export default function App() {
           </div>
           <div>
             <div className="text-sm font-bold leading-tight text-white">Marcodeur Studio</div>
-            <div className="font-mono text-[10px] text-zinc-500">v0.1.0 • Rust + Tauri</div>
+            <div className="font-mono text-[10px] text-zinc-500">v{appVersion} • Rust + Tauri</div>
           </div>
         </div>
 

@@ -173,7 +173,7 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
 fn seed_defaults(conn: &Connection) -> Result<(), String> {
     let default_settings: &[(&str, &str)] = &[
         ("gemini_api_key", ""),
-        ("gemini_model", "gemini-2.5-flash"),
+        ("gemini_model", "gemini-3.5-flash-lite"),
         ("gemini_image_model", "imagen-3.0-generate-002"),
         ("monthly_budget_eur", "5.00"),
         ("usd_to_eur", "0.92"),
@@ -200,6 +200,14 @@ fn seed_defaults(conn: &Connection) -> Result<(), String> {
         )
         .map_err(|e| format!("Seed setting {k}: {e}"))?;
     }
+
+    // Migration auto : remplace les anciens modèles Gemini 2.5 dépréciés
+    conn.execute(
+        "UPDATE settings SET value = 'gemini-3.5-flash-lite'
+         WHERE key = 'gemini_model' AND value IN ('gemini-2.5-flash', 'gemini-2.5-flash-lite', '')",
+        [],
+    )
+    .map_err(|e| format!("Migration gemini_model: {e}"))?;
 
     let default_sources: &[(&str, &str, &str)] = &[
         ("80.lv (3D & Game Art)", "https://80.lv/feed/", "rss"),
@@ -353,7 +361,7 @@ mod tests {
     fn test_init_memory_db_and_seeds() {
         let conn = init_memory_db().expect("DB mémoire doit s'initialiser");
         let model = get_setting(&conn, "gemini_model").expect("setting gemini_model");
-        assert_eq!(model, "gemini-2.5-flash");
+        assert_eq!(model, "gemini-3.5-flash-lite");
 
         let source_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))

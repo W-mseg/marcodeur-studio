@@ -90,7 +90,7 @@ export function SettingsView({ settings, usage, onSaveSettings }: SettingsViewPr
       const models = await invoke<string[]>("cmd_test_gemini_key", { apiKey: clip });
       setGeminiModels(models);
       const preferred =
-        models.find((m) => m === "gemini-2.5-flash") || models[0] || "gemini-2.5-flash";
+        models.find((m) => m === "gemini-3.5-flash-lite") || models[0] || "gemini-3.5-flash-lite";
       await persistPartial({ gemini_api_key: clip, gemini_model: form.gemini_model || preferred });
       setStatus(`Gemini connecté ! ${models.length} modèle(s) détecté(s).`);
     } catch (e) {
@@ -266,13 +266,13 @@ export function SettingsView({ settings, usage, onSaveSettings }: SettingsViewPr
             <div>
               <label className="mb-1 block text-[10px] text-zinc-400">Modèle texte</label>
               <select
-                value={form.gemini_model || "gemini-2.5-flash"}
+                value={form.gemini_model || "gemini-3.5-flash-lite"}
                 onChange={(e) => setForm({ ...form, gemini_model: e.target.value })}
                 className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-white"
               >
                 {(geminiModels.length > 0
                   ? geminiModels
-                  : ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"]
+                  : ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.5-pro"]
                 ).map((m) => (
                   <option key={m} value={m}>
                     {m}

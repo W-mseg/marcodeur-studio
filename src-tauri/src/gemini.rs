@@ -62,7 +62,7 @@ pub async fn generate_text(state: &AppState, prompt: &str, temperature: f32) -> 
     }
 
     let model_name = if model.trim().is_empty() {
-        "gemini-2.5-flash".to_string()
+        "gemini-3.5-flash-lite".to_string()
     } else {
         model.trim().to_string()
     };
@@ -367,7 +367,7 @@ pub async fn test_api_key(api_key: &str) -> Result<Vec<String>, String> {
     models.sort();
     models.dedup();
     if models.is_empty() {
-        models.push("gemini-2.5-flash".to_string());
+        models.push("gemini-3.5-flash-lite".to_string());
     }
     Ok(models)
 }
