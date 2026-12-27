@@ -50,7 +50,7 @@ export default function App() {
   const [usage, setUsage] = useState<UsageSummary | null>(null);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("0.1.5");
+  const [appVersion, setAppVersion] = useState("0.1.6");
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
 

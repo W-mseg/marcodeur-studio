@@ -132,6 +132,10 @@ Repérer les actualités, outils, mises à jour et polémiques à fort potentiel
 - **Palette signature** : fond sombre charbon (`#09090b`), rim light **Cyan (`#22d3ee`)**, key light **Violet (`#8b5cf6`)**, accents **Émeraude (`#34d399`)** pour les validations.
 - **Ambiance** : studio tech / jeu vidéo moderne, reflets métalliques propres, sol grille subtile ou brouillard atmosphérique léger.
 
+## Règles de rythme (CRITIQUE — anti-ennui)
+- **1 micro-animation 3D toutes les 4 à 8 secondes** (1 plan par morceau de phrase ou argument clé).
+- Ne JAMAIS laisser une seule animation tourner en boucle sur une section de 1 à 3 minutes : découper en **beats** enchaînés avec `<Series>` dans Remotion et une transition visuelle entre chaque plan.
+
 ## Règles techniques Remotion Three.js (`@remotion/three`)
 - **100 % déterministe** : toutes les positions, rotations, échelles et opacités doivent être pilotées par `useCurrentFrame()` + `interpolate()` / `spring()`.
 - Toujours prévoir un **fallback procédural** (géométrie stylisée / wireframe) si aucun fichier `.glb` TripoAI n'est branché.

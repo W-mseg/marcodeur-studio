@@ -167,21 +167,30 @@ fn cmd_run_remote_render_mode(
 }
 
 #[tauri::command]
-fn cmd_check_claude_cli() -> Result<String, String> {
+fn cmd_check_claude_cli() -> Result<claude_cli::ClaudeCliStatus, String> {
     claude_cli::check_claude_cli()
+}
+
+#[tauri::command]
+async fn cmd_claude_login() -> Result<claude_cli::ClaudeCliStatus, String> {
+    claude_cli::login_claude_cli().await
 }
 
 #[tauri::command]
 fn cmd_build_3d_proposals_prompt(
     state: State<'_, AppState>,
     project_title: String,
+    full_script: String,
     storyboard_json: String,
+    target_scene_json: Option<String>,
 ) -> Result<String, String> {
     let skill_3d = read_skill(&state.skills_dir, "animations_3d")?;
     Ok(claude_cli::build_3d_proposals_prompt(
         &skill_3d,
         &project_title,
+        &full_script,
         &storyboard_json,
+        target_scene_json.as_deref(),
     ))
 }
 
@@ -189,10 +198,18 @@ fn cmd_build_3d_proposals_prompt(
 async fn cmd_generate_3d_proposals(
     state: State<'_, AppState>,
     project_title: String,
+    full_script: String,
     storyboard_json: String,
+    target_scene_json: Option<String>,
     provider: String,
 ) -> Result<String, String> {
-    let prompt = cmd_build_3d_proposals_prompt(state.clone(), project_title, storyboard_json)?;
+    let prompt = cmd_build_3d_proposals_prompt(
+        state.clone(),
+        project_title,
+        full_script,
+        storyboard_json,
+        target_scene_json,
+    )?;
     if provider == "gemini" {
         let resp = generate_text(&state, &prompt, 0.5).await?;
         Ok(strip_json_fence(&resp.text).to_string())
@@ -204,6 +221,46 @@ async fn cmd_generate_3d_proposals(
         let raw = claude_cli::run_claude_prompt(prompt, Some(model)).await?;
         Ok(strip_json_fence(&raw).to_string())
     }
+}
+
+#[tauri::command]
+fn cmd_build_3d_section_series_prompt(
+    state: State<'_, AppState>,
+    scene_json: String,
+    beats_json: String,
+) -> Result<String, String> {
+    let skill_3d = read_skill(&state.skills_dir, "animations_3d")?;
+    Ok(claude_cli::build_section_series_code_prompt(
+        &skill_3d,
+        &scene_json,
+        &beats_json,
+    ))
+}
+
+#[tauri::command]
+async fn cmd_generate_3d_section_series_code(
+    state: State<'_, AppState>,
+    project_id: String,
+    scene_id: String,
+    scene_json: String,
+    beats_json: String,
+    provider: String,
+) -> Result<Generated3DCode, String> {
+    let prompt = cmd_build_3d_section_series_prompt(state.clone(), scene_json, beats_json)?;
+    let raw = if provider == "gemini" {
+        generate_text(&state, &prompt, 0.3).await?.text
+    } else {
+        let model = {
+            let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+            get_setting(&conn, "claude_cli_model")?
+        };
+        claude_cli::run_claude_prompt(prompt, Some(model)).await?
+    };
+
+    let code = strip_code_fence(&raw);
+    let saved_path =
+        media::save_3d_animation_code(&state, &project_id, &format!("{scene_id}_Series"), "tsx", &code)?;
+    Ok(Generated3DCode { code, saved_path })
 }
 
 #[tauri::command]
@@ -823,8 +880,11 @@ pub fn run() {
             cmd_generate_colab_notebook,
             cmd_run_remote_render_mode,
             cmd_check_claude_cli,
+            cmd_claude_login,
             cmd_build_3d_proposals_prompt,
             cmd_generate_3d_proposals,
+            cmd_build_3d_section_series_prompt,
+            cmd_generate_3d_section_series_code,
             cmd_build_3d_code_prompt,
             cmd_generate_3d_code,
             cmd_save_project_animations_3d,

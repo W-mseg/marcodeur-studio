@@ -84,15 +84,26 @@ export interface Project {
   animations_3d_json: string;
 }
 
+export interface ClaudeCliStatus {
+  installed: boolean;
+  version: string;
+  logged_in: boolean;
+  auth_method: string;
+}
+
 export interface Animation3DProposal {
+  beatId: string;
   sceneId: string;
   sceneLabel: string;
+  beatIndex: number;
+  spokenExcerpt: string;
   conceptTitle: string;
   engine: "remotion-three" | "tripo-glb-showcase" | "blender-python";
   cameraMove: string;
   lighting: string;
   tripoAssetIdea: string;
   durationSec: number;
+  transition?: string;
   promptDetails: string;
   generatedCode?: string;
   codeFormat?: "tsx" | "py";

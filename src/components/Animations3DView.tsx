@@ -5,7 +5,10 @@ import {
   Check,
   Code2,
   Copy,
+  Layers,
+  LogIn,
   Plus,
+  RefreshCw,
   Sparkles,
   Terminal,
   Trash2,
@@ -13,6 +16,7 @@ import {
 } from "lucide-react";
 import type {
   Animation3DProposal,
+  ClaudeCliStatus,
   Generated3DCode,
   Project,
   StoryboardScene,
@@ -35,49 +39,89 @@ function stripFence(raw: string): string {
   return t;
 }
 
+function normalizeBeats(raw: unknown[], fallbackScene?: StoryboardScene): Animation3DProposal[] {
+  return raw.map((entry, idx) => {
+    const item = (entry || {}) as Record<string, unknown>;
+    const sceneId = String(item.sceneId || fallbackScene?.id || `s${idx + 1}`);
+    const beatIndex = Number(item.beatIndex) || idx + 1;
+    const beatId = String(item.beatId || `${sceneId}_b${beatIndex}_${idx}`);
+    const engine =
+      item.engine === "blender-python" || item.engine === "tripo-glb-showcase"
+        ? item.engine
+        : "remotion-three";
+    return {
+      beatId,
+      sceneId,
+      sceneLabel: String(item.sceneLabel || fallbackScene?.label || `Section ${idx + 1}`),
+      beatIndex,
+      spokenExcerpt: String(item.spokenExcerpt || ""),
+      conceptTitle: String(item.conceptTitle || "Micro-animation 3D"),
+      engine,
+      cameraMove: String(item.cameraMove || ""),
+      lighting: String(item.lighting || ""),
+      tripoAssetIdea: String(item.tripoAssetIdea || ""),
+      durationSec: Number(item.durationSec) || 5,
+      transition: String(item.transition || "Zoom cut léger"),
+      promptDetails: String(item.promptDetails || ""),
+      codeFormat: engine === "blender-python" ? "py" : "tsx",
+    };
+  });
+}
+
 export function Animations3DView({
   project,
   onRefreshProjects,
   onUsageChanged,
 }: Animations3DViewProps) {
-  const [claudeVersion, setClaudeVersion] = useState<string | null>(null);
-  const [claudeError, setClaudeError] = useState<string | null>(null);
+  const [cliStatus, setCliStatus] = useState<ClaudeCliStatus | null>(null);
+  const [cliError, setCliError] = useState<string | null>(null);
+  const [loggingIn, setLoggingIn] = useState(false);
   const [provider, setProvider] = useState<"claude_cli" | "gemini">("claude_cli");
-  const [proposals, setProposals] = useState<Animation3DProposal[]>([]);
-  const [busyScene, setBusyScene] = useState<string | null>(null);
+  const [beats, setBeats] = useState<Animation3DProposal[]>([]);
+  const [seriesOutputs, setSeriesOutputs] = useState<Record<string, Generated3DCode>>({});
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [manualModal, setManualModal] = useState<{
     title: string;
     prompt: string;
-    mode: "proposals" | "code";
+    mode: "all_proposals" | "section_proposals" | "beat_code" | "section_series";
     sceneId?: string;
+    beatId?: string;
     codeFormat?: "tsx" | "py";
   } | null>(null);
 
-  useEffect(() => {
-    invoke<string>("cmd_check_claude_cli")
-      .then((ver) => {
-        setClaudeVersion(ver);
-        setClaudeError(null);
-      })
-      .catch((e) => {
-        setClaudeVersion(null);
-        setClaudeError(String(e));
+  async function refreshCliStatus() {
+    try {
+      const st = await invoke<ClaudeCliStatus>("cmd_check_claude_cli");
+      setCliStatus(st);
+      setCliError(null);
+      if (!st.logged_in) {
         setProvider("gemini");
-      });
+      } else {
+        setProvider("claude_cli");
+      }
+    } catch (e) {
+      setCliStatus(null);
+      setCliError(String(e));
+      setProvider("gemini");
+    }
+  }
+
+  useEffect(() => {
+    refreshCliStatus();
   }, []);
 
   useEffect(() => {
     if (!project) {
-      setProposals([]);
+      setBeats([]);
       return;
     }
     try {
       const parsed = JSON.parse(project.animations_3d_json || "[]");
-      setProposals(Array.isArray(parsed) ? parsed : []);
+      setBeats(Array.isArray(parsed) ? normalizeBeats(parsed) : []);
     } catch {
-      setProposals([]);
+      setBeats([]);
     }
   }, [project?.id, project?.animations_3d_json]);
 
@@ -98,9 +142,28 @@ export function Animations3DView({
     }
   })();
 
-  async function persistProposals(next: Animation3DProposal[]) {
+  async function handleClaudeLogin() {
+    setLoggingIn(true);
+    setStatus("Ouverture du navigateur pour renouveler ta session Claude CLI…");
+    try {
+      const st = await invoke<ClaudeCliStatus>("cmd_claude_login");
+      setCliStatus(st);
+      if (st.logged_in) {
+        setProvider("claude_cli");
+        setStatus(`Claude CLI reconnecté (${st.version}) — Abonnement 0 € actif !`);
+      } else {
+        setStatus("Connexion terminée, mais session non détectée. Vérifie ton navigateur.");
+      }
+    } catch (e) {
+      setStatus(`Erreur reconnexion Claude CLI : ${e}`);
+    } finally {
+      setLoggingIn(false);
+    }
+  }
+
+  async function persistBeats(next: Animation3DProposal[]) {
     if (!project) return;
-    setProposals(next);
+    setBeats(next);
     await invoke("cmd_save_project_animations_3d", {
       projectId: project.id,
       animations3dJson: JSON.stringify(next, null, 2),
@@ -108,210 +171,292 @@ export function Animations3DView({
     await onRefreshProjects();
   }
 
-  function updateProposal(sceneId: string, patch: Partial<Animation3DProposal>) {
-    const next = proposals.map((p) => (p.sceneId === sceneId ? { ...p, ...patch } : p));
-    setProposals(next);
+  function updateBeat(beatId: string, patch: Partial<Animation3DProposal>) {
+    setBeats((prev) => prev.map((b) => (b.beatId === beatId ? { ...b, ...patch } : b)));
   }
 
-  async function handleSaveProposalBlur() {
-    await persistProposals(proposals);
+  async function handleAddBeat(sceneId: string, sceneLabel: string) {
+    const existing = beats.filter((b) => b.sceneId === sceneId);
+    const nextIdx = existing.length + 1;
+    const newBeat: Animation3DProposal = {
+      beatId: `${sceneId}_b${Date.now()}`,
+      sceneId,
+      sceneLabel,
+      beatIndex: nextIdx,
+      spokenExcerpt: "",
+      conceptTitle: `Plan 3D #${nextIdx}`,
+      engine: "remotion-three",
+      cameraMove: "Travelling avant lent + orbit 15°",
+      lighting: "Rim light cyan #22d3ee + key violet #8b5cf6",
+      tripoAssetIdea: "Aucun — géométrie procédurale",
+      durationSec: 5,
+      transition: "Zoom cut léger",
+      promptDetails: "Micro-animation rythmée sur la narration.",
+      codeFormat: "tsx",
+    };
+    await persistBeats([...beats, newBeat]);
   }
 
-  async function handleAddManualScene() {
-    const idx = proposals.length + 1;
-    const next: Animation3DProposal[] = [
-      ...proposals,
-      {
-        sceneId: `custom_${idx}`,
-        sceneLabel: `Scène 3D #${idx}`,
-        conceptTitle: "Nouvelle animation 3D",
-        engine: "remotion-three",
-        cameraMove: "Travelling avant lent + orbit 15°",
-        lighting: "Rim light cyan #22d3ee + key violet #8b5cf6",
-        tripoAssetIdea: "Aucun — géométrie procédurale",
-        durationSec: 6,
-        promptDetails: "Animation fluide synchronisée sur la narration.",
-        codeFormat: "tsx",
-      },
-    ];
-    await persistProposals(next);
+  async function handleDeleteBeat(beatId: string) {
+    await persistBeats(beats.filter((b) => b.beatId !== beatId));
   }
 
-  async function handleDeleteProposal(sceneId: string) {
-    await persistProposals(proposals.filter((p) => p.sceneId !== sceneId));
-  }
-
-  async function applyProposalsJson(raw: string) {
-    const parsed = JSON.parse(stripFence(raw));
-    if (!Array.isArray(parsed)) {
-      throw new Error("La réponse doit être un tableau JSON.");
-    }
-    const normalized: Animation3DProposal[] = parsed.map((item, idx) => ({
-      sceneId: item.sceneId || storyboard[idx]?.id || `s${idx + 1}`,
-      sceneLabel: item.sceneLabel || storyboard[idx]?.label || `Scène ${idx + 1}`,
-      conceptTitle: item.conceptTitle || "Animation 3D",
-      engine:
-        item.engine === "blender-python" || item.engine === "tripo-glb-showcase"
-          ? item.engine
-          : "remotion-three",
-      cameraMove: item.cameraMove || "",
-      lighting: item.lighting || "",
-      tripoAssetIdea: item.tripoAssetIdea || "",
-      durationSec: Number(item.durationSec) || 6,
-      promptDetails: item.promptDetails || "",
-      codeFormat: item.engine === "blender-python" ? "py" : "tsx",
-    }));
-    await persistProposals(normalized);
-  }
-
-  async function handleGenerateProposals() {
+  async function handleGenerateAllBeats() {
     if (!project) return;
     if (storyboard.length === 0) {
-      setStatus("Le storyboard est vide : génère d'abord un script dans Atelier Script ou ajoute une scène manuellement.");
+      setStatus("Le storyboard est vide : génère d'abord un script dans Atelier Script.");
       return;
     }
-    setBusyScene("__ALL__");
+    setBusyKey("__ALL__");
     setStatus(
-      provider === "claude_cli"
-        ? "Claude CLI réfléchit à 1 animation 3D par scène du storyboard…"
-        : "Gemini réfléchit à 1 animation 3D par scène…"
-    );
-    try {
-      const raw = await invoke<string>("cmd_generate_3d_proposals", {
-        projectTitle: project.title,
-        storyboardJson: project.storyboard_json,
-        provider,
-      });
-      await applyProposalsJson(raw);
-      setStatus(
-        provider === "claude_cli"
-          ? "Propositions 3D générées via ton abonnement Claude CLI (0 € API) !"
-          : "Propositions 3D générées via Gemini API !"
-      );
-      if (provider === "gemini") onUsageChanged();
-    } catch (e) {
-      setStatus(`Erreur génération propositions 3D : ${e}`);
-    } finally {
-      setBusyScene(null);
-    }
-  }
-
-  async function handleOpenManualProposals() {
-    if (!project) return;
-    const prompt = await invoke<string>("cmd_build_3d_proposals_prompt", {
-      projectTitle: project.title,
-      storyboardJson: project.storyboard_json || "[]",
-    });
-    setManualModal({
-      title: "Propositions 3D par scène (Mode 0 €)",
-      prompt,
-      mode: "proposals",
-    });
-  }
-
-  async function handleGenerateCode(proposal: Animation3DProposal) {
-    if (!project) return;
-    const format: "tsx" | "py" =
-      proposal.codeFormat || (proposal.engine === "blender-python" ? "py" : "tsx");
-    const sceneObj = storyboard.find((s) => s.id === proposal.sceneId) || {
-      id: proposal.sceneId,
-      label: proposal.sceneLabel,
-    };
-    setBusyScene(proposal.sceneId);
-    setStatus(
-      `Génération du code ${format === "py" ? "Blender (.py)" : "Remotion Three.js (.tsx)"} pour "${proposal.sceneLabel}" via ${
+      `Découpage de ${storyboard.length} section(s) en micro-plans 3D (4–8s / argument) via ${
         provider === "claude_cli" ? "Claude CLI" : "Gemini"
       }…`
     );
     try {
-      const res = await invoke<Generated3DCode>("cmd_generate_3d_code", {
-        projectId: project.id,
-        sceneId: proposal.sceneId,
-        sceneJson: JSON.stringify(sceneObj, null, 2),
-        proposalJson: JSON.stringify(proposal, null, 2),
-        codeFormat: format,
+      const raw = await invoke<string>("cmd_generate_3d_proposals", {
+        projectTitle: project.title,
+        fullScript: project.script || "",
+        storyboardJson: project.storyboard_json,
+        targetSceneJson: null,
         provider,
       });
-      const next = proposals.map((p) =>
-        p.sceneId === proposal.sceneId
-          ? { ...p, codeFormat: format, generatedCode: res.code, savedPath: res.saved_path }
-          : p
+      const parsed = JSON.parse(stripFence(raw));
+      if (!Array.isArray(parsed)) throw new Error("La réponse doit être un tableau JSON.");
+      await persistBeats(normalizeBeats(parsed));
+      setStatus(
+        `${parsed.length} micro-plans 3D générés (4–8s par argument) via ${
+          provider === "claude_cli" ? "Claude CLI (0 € API)" : "Gemini API"
+        } !`
       );
-      await persistProposals(next);
-      setStatus(`Code 3D généré et sauvegardé : ${res.saved_path}`);
       if (provider === "gemini") onUsageChanged();
     } catch (e) {
-      setStatus(`Erreur génération code 3D : ${e}`);
+      setStatus(`Erreur découpage 3D : ${e}`);
     } finally {
-      setBusyScene(null);
+      setBusyKey(null);
     }
   }
 
-  async function handleOpenManualCode(proposal: Animation3DProposal) {
+  async function handleGenerateSectionBeats(scene: StoryboardScene) {
+    if (!project) return;
+    setBusyKey(`sec_${scene.id}`);
+    setStatus(
+      `Découpage de la section "${scene.label}" en micro-plans 3D (4–8s / argument) via ${
+        provider === "claude_cli" ? "Claude CLI" : "Gemini"
+      }…`
+    );
+    try {
+      const raw = await invoke<string>("cmd_generate_3d_proposals", {
+        projectTitle: project.title,
+        fullScript: project.script || "",
+        storyboardJson: project.storyboard_json,
+        targetSceneJson: JSON.stringify(scene, null, 2),
+        provider,
+      });
+      const parsed = JSON.parse(stripFence(raw));
+      if (!Array.isArray(parsed)) throw new Error("La réponse doit être un tableau JSON.");
+      const sectionBeats = normalizeBeats(parsed, scene);
+      const others = beats.filter((b) => b.sceneId !== scene.id);
+      await persistBeats([...others, ...sectionBeats]);
+      setStatus(`${sectionBeats.length} micro-plan(s) généré(s) pour "${scene.label}" !`);
+      if (provider === "gemini") onUsageChanged();
+    } catch (e) {
+      setStatus(`Erreur section "${scene.label}" : ${e}`);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleGenerateBeatCode(beat: Animation3DProposal) {
+    if (!project) return;
     const format: "tsx" | "py" =
-      proposal.codeFormat || (proposal.engine === "blender-python" ? "py" : "tsx");
-    const sceneObj = storyboard.find((s) => s.id === proposal.sceneId) || {
-      id: proposal.sceneId,
-      label: proposal.sceneLabel,
+      beat.codeFormat || (beat.engine === "blender-python" ? "py" : "tsx");
+    const sceneObj = storyboard.find((s) => s.id === beat.sceneId) || {
+      id: beat.sceneId,
+      label: beat.sceneLabel,
+    };
+    setBusyKey(beat.beatId);
+    setStatus(`Génération du code ${format === "py" ? ".py" : ".tsx"} pour "${beat.conceptTitle}"…`);
+    try {
+      const res = await invoke<Generated3DCode>("cmd_generate_3d_code", {
+        projectId: project.id,
+        sceneId: beat.beatId,
+        sceneJson: JSON.stringify(sceneObj, null, 2),
+        proposalJson: JSON.stringify(beat, null, 2),
+        codeFormat: format,
+        provider,
+      });
+      const next = beats.map((b) =>
+        b.beatId === beat.beatId
+          ? { ...b, codeFormat: format, generatedCode: res.code, savedPath: res.saved_path }
+          : b
+      );
+      await persistBeats(next);
+      setStatus(`Code sauvegardé : ${res.saved_path}`);
+      if (provider === "gemini") onUsageChanged();
+    } catch (e) {
+      setStatus(`Erreur code 3D : ${e}`);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleGenerateSectionSeries(scene: StoryboardScene, sectionBeats: Animation3DProposal[]) {
+    if (!project || sectionBeats.length === 0) return;
+    setBusyKey(`series_${scene.id}`);
+    setStatus(
+      `Génération du composant Remotion <Series> pour "${scene.label}" (${sectionBeats.length} plans)…`
+    );
+    try {
+      const res = await invoke<Generated3DCode>("cmd_generate_3d_section_series_code", {
+        projectId: project.id,
+        sceneId: scene.id,
+        sceneJson: JSON.stringify(scene, null, 2),
+        beatsJson: JSON.stringify(sectionBeats, null, 2),
+        provider,
+      });
+      setSeriesOutputs((prev) => ({ ...prev, [scene.id]: res }));
+      setStatus(`<Series> Remotion sauvegardé : ${res.saved_path}`);
+      if (provider === "gemini") onUsageChanged();
+    } catch (e) {
+      setStatus(`Erreur <Series> "${scene.label}" : ${e}`);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleOpenManualProposals(scene?: StoryboardScene) {
+    if (!project) return;
+    const prompt = await invoke<string>("cmd_build_3d_proposals_prompt", {
+      projectTitle: project.title,
+      fullScript: project.script || "",
+      storyboardJson: project.storyboard_json || "[]",
+      targetSceneJson: scene ? JSON.stringify(scene, null, 2) : null,
+    });
+    setManualModal({
+      title: scene ? `Découper "${scene.label}" (Mode 0 €)` : "Tout découper en plans 3D (Mode 0 €)",
+      prompt,
+      mode: scene ? "section_proposals" : "all_proposals",
+      sceneId: scene?.id,
+    });
+  }
+
+  async function handleOpenManualBeatCode(beat: Animation3DProposal) {
+    const format: "tsx" | "py" =
+      beat.codeFormat || (beat.engine === "blender-python" ? "py" : "tsx");
+    const sceneObj = storyboard.find((s) => s.id === beat.sceneId) || {
+      id: beat.sceneId,
+      label: beat.sceneLabel,
     };
     const prompt = await invoke<string>("cmd_build_3d_code_prompt", {
       sceneJson: JSON.stringify(sceneObj, null, 2),
-      proposalJson: JSON.stringify(proposal, null, 2),
+      proposalJson: JSON.stringify(beat, null, 2),
       codeFormat: format,
     });
     setManualModal({
-      title: `Code 3D — ${proposal.sceneLabel} (Mode 0 €)`,
+      title: `Code 3D — ${beat.conceptTitle} (Mode 0 €)`,
       prompt,
-      mode: "code",
-      sceneId: proposal.sceneId,
+      mode: "beat_code",
+      beatId: beat.beatId,
       codeFormat: format,
     });
   }
 
-  async function handleCopyCode(sceneId: string, code: string) {
-    await navigator.clipboard.writeText(code);
-    setCopiedId(sceneId);
+  async function handleCopy(id: string, text: string) {
+    await navigator.clipboard.writeText(text);
+    setCopiedId(id);
     setTimeout(() => setCopiedId(null), 1800);
   }
+
+  const isAuthError =
+    status && (status.includes("Failed to authenticate") || status.includes("OAuth session expired"));
+
+  const sectionIds = new Set(storyboard.map((s) => s.id));
+  const orphanBeats = beats.filter((b) => !sectionIds.has(b.sceneId));
+
+  const sectionsToRender: Array<{ scene: StoryboardScene; items: Animation3DProposal[] }> = [
+    ...storyboard.map((scene) => ({
+      scene,
+      items: beats.filter((b) => b.sceneId === scene.id),
+    })),
+    ...(orphanBeats.length > 0
+      ? [
+          {
+            scene: {
+              id: "custom",
+              label: "Plans personnalisés / hors storyboard",
+              visualType: "CUSTOM",
+              narration: "",
+            } as StoryboardScene,
+            items: orphanBeats,
+          },
+        ]
+      : []),
+  ];
+
+  const totalSec = beats.reduce((acc, b) => acc + (b.durationSec || 0), 0);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-white">Animations 3D — par scène</h1>
+          <h1 className="text-xl font-bold text-white">
+            Animations 3D — par argument & morceau de phrase
+          </h1>
           <p className="text-xs text-zinc-400">
-            Propose 1 concept 3D par section du storyboard (Remotion Three.js{" "}
-            <code className="text-violet-300">.tsx</code>, showcase{" "}
-            <code className="text-cyan-300">.glb</code> TripoAI ou Blender{" "}
-            <code className="text-amber-300">.py</code>) avec ton{" "}
-            <code className="text-violet-300">animations_3d.md</code>.
+            Découpe chaque section du storyboard en micro-plans rythmés de{" "}
+            <strong className="text-zinc-200">4 à 8 secondes</strong> (1 animation par argument clé)
+            et génère chaque plan ou toute la section en{" "}
+            <code className="text-violet-300">&lt;Series&gt;</code> Remotion.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {claudeVersion ? (
+          {cliStatus?.installed && cliStatus.logged_in ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-medium text-emerald-300">
               <Terminal className="h-3.5 w-3.5" />
-              Claude CLI prêt ({claudeVersion}) — Abonnement 0 €
+              Claude CLI connecté ({cliStatus.version}) — 0 € API
             </span>
+          ) : cliStatus?.installed ? (
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/15 px-3 py-1.5 text-[11px] font-medium text-amber-300">
+                <Terminal className="h-3.5 w-3.5" />
+                Session Claude expirée
+              </span>
+              <button
+                disabled={loggingIn}
+                onClick={handleClaudeLogin}
+                className="inline-flex items-center gap-1.5 rounded-full bg-amber-500 px-3 py-1.5 text-[11px] font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                {loggingIn ? "Connexion…" : "Reconnecter Claude CLI"}
+              </button>
+            </div>
           ) : (
             <span
-              title={claudeError || ""}
-              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-300"
+              title={cliError || ""}
+              className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-[11px] text-zinc-400"
             >
               <Terminal className="h-3.5 w-3.5" />
-              Claude CLI non détecté (fallback Gemini)
+              Claude CLI absent (Gemini actif)
             </span>
           )}
+          <button
+            onClick={refreshCliStatus}
+            title="Vérifier le statut Claude CLI"
+            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-3.5">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           <button
             onClick={() => setProvider("claude_cli")}
-            disabled={!claudeVersion}
+            disabled={!cliStatus?.logged_in}
             className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
               provider === "claude_cli"
                 ? "bg-emerald-600 text-white"
@@ -330,201 +475,343 @@ export function Animations3DView({
           >
             API Gemini
           </button>
+          <span className="ml-2 text-[11px] text-zinc-500">
+            Total : <strong className="text-zinc-200">{beats.length} plans</strong> •{" "}
+            <strong className="text-zinc-200">{totalSec}s</strong>
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={handleAddManualScene}
+            onClick={() => handleAddBeat(storyboard[0]?.id || "custom", storyboard[0]?.label || "Scène custom")}
             className="flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-white hover:bg-zinc-700"
           >
             <Plus className="h-3.5 w-3.5" />
-            Ajouter une scène
+            Ajouter un plan
           </button>
           <button
-            onClick={handleOpenManualProposals}
+            onClick={() => handleOpenManualProposals()}
             className="flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
           >
             <Sparkles className="h-3.5 w-3.5" />
             Mode 0 €
           </button>
           <button
-            disabled={busyScene !== null}
-            onClick={handleGenerateProposals}
+            disabled={busyKey !== null}
+            onClick={handleGenerateAllBeats}
             className="flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
           >
             <Wand2 className="h-3.5 w-3.5" />
-            {busyScene === "__ALL__"
-              ? "Génération en cours…"
-              : `Proposer 1 animation 3D / scène (${storyboard.length})`}
+            {busyKey === "__ALL__"
+              ? "Découpage en cours…"
+              : `Tout découper (${storyboard.length} sections)`}
           </button>
         </div>
       </div>
 
       {status && (
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-xs text-zinc-200">
-          {status}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-xs text-zinc-200">
+          <span>{status}</span>
+          {isAuthError && (
+            <button
+              disabled={loggingIn}
+              onClick={handleClaudeLogin}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1 text-[11px] font-semibold text-zinc-950 hover:bg-amber-400"
+            >
+              <LogIn className="h-3 w-3" />
+              Reconnecter Claude CLI
+            </button>
+          )}
         </div>
       )}
 
-      {proposals.length === 0 ? (
+      {sectionsToRender.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 p-10 text-center text-xs text-zinc-400">
           <Box className="mx-auto mb-3 h-7 w-7 text-zinc-600" />
           <p>
-            Aucune animation 3D proposée pour ce projet. Clique sur{" "}
-            <strong className="text-white">Proposer 1 animation 3D / scène</strong> pour analyser les{" "}
-            <strong>{storyboard.length}</strong> scène(s) du storyboard avec{" "}
-            <strong>{provider === "claude_cli" ? "Claude CLI" : "Gemini"}</strong>.
+            Aucune section de storyboard pour ce projet. Génère d'abord un script dans l'
+            <strong>Atelier Script</strong> ou clique sur <strong>Ajouter un plan</strong>.
           </p>
         </div>
       ) : (
-        <div className="space-y-4">
-          {proposals.map((p) => {
-            const scene = storyboard.find((s) => s.id === p.sceneId);
-            const activeFormat = p.codeFormat || (p.engine === "blender-python" ? "py" : "tsx");
-            const isBusy = busyScene === p.sceneId;
-
+        <div className="space-y-5">
+          {sectionsToRender.map(({ scene, items }) => {
+            const secDuration = items.reduce((a, b) => a + (b.durationSec || 0), 0);
+            const seriesRes = seriesOutputs[scene.id];
             return (
-              <div
-                key={p.sceneId}
-                className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4"
+              <section
+                key={scene.id}
+                className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-800/80 pb-3">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md bg-violet-500/20 px-2 py-0.5 text-[11px] font-semibold text-violet-300">
-                        {p.sceneLabel}
+                      <span className="rounded-md bg-violet-500/20 px-2.5 py-0.5 text-xs font-semibold text-violet-200">
+                        {scene.label}
                       </span>
-                      <span className="rounded-md bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
-                        {p.engine}
+                      <span className="rounded-md bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-zinc-400">
+                        {scene.visualType}
                       </span>
-                      <span className="text-[11px] text-zinc-500">{p.durationSec}s</span>
+                      <span className="text-[11px] text-zinc-400">
+                        {items.length} plan(s) • {secDuration}s
+                      </span>
                     </div>
-                    {scene?.narration && (
-                      <p className="text-[11px] italic text-zinc-400">« {scene.narration} »</p>
+                    {scene.narration && (
+                      <p className="max-w-3xl text-[11px] italic text-zinc-400">
+                        « {scene.narration} »
+                      </p>
                     )}
                   </div>
-                  <button
-                    onClick={() => handleDeleteProposal(p.sceneId)}
-                    className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-red-400"
-                    title="Supprimer cette proposition"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
 
-                <div className="grid gap-2.5 md:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-[10px] text-zinc-400">Concept 3D</label>
-                    <input
-                      value={p.conceptTitle}
-                      onChange={(e) => updateProposal(p.sceneId, { conceptTitle: e.target.value })}
-                      onBlur={handleSaveProposalBlur}
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-semibold text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[10px] text-zinc-400">
-                      Idée d'asset TripoAI (.glb)
-                    </label>
-                    <input
-                      value={p.tripoAssetIdea}
-                      onChange={(e) =>
-                        updateProposal(p.sceneId, { tripoAssetIdea: e.target.value })
-                      }
-                      onBlur={handleSaveProposalBlur}
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-cyan-200"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[10px] text-zinc-400">Mouvement caméra</label>
-                    <input
-                      value={p.cameraMove}
-                      onChange={(e) => updateProposal(p.sceneId, { cameraMove: e.target.value })}
-                      onBlur={handleSaveProposalBlur}
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[10px] text-zinc-400">Éclairage</label>
-                    <input
-                      value={p.lighting}
-                      onChange={(e) => updateProposal(p.sceneId, { lighting: e.target.value })}
-                      onBlur={handleSaveProposalBlur}
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
-                    />
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className="mb-1 block text-[10px] text-zinc-400">
-                      Détails techniques & animation
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={p.promptDetails}
-                      onChange={(e) => updateProposal(p.sceneId, { promptDetails: e.target.value })}
-                      onBlur={handleSaveProposalBlur}
-                      className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2.5 text-xs text-zinc-200"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <select
-                    value={activeFormat}
-                    onChange={(e) => {
-                      const fmt = e.target.value as "tsx" | "py";
-                      const next = proposals.map((x) =>
-                        x.sceneId === p.sceneId ? { ...x, codeFormat: fmt } : x
-                      );
-                      persistProposals(next);
-                    }}
-                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-white"
-                  >
-                    <option value="tsx">Remotion Three.js (.tsx)</option>
-                    <option value="py">Blender Python (.py)</option>
-                  </select>
-
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
-                      onClick={() => handleOpenManualCode(p)}
-                      className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-300 hover:bg-emerald-500/20"
+                      onClick={() => handleAddBeat(scene.id, scene.label)}
+                      className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-[11px] text-white hover:bg-zinc-700"
                     >
-                      Mode 0 €
+                      <Plus className="h-3 w-3" />
+                      + Plan
                     </button>
-                    <button
-                      disabled={busyScene !== null}
-                      onClick={() => handleGenerateCode(p)}
-                      className="flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
-                    >
-                      <Code2 className="h-3.5 w-3.5" />
-                      {isBusy ? "Codage 3D…" : "Générer le code 3D"}
-                    </button>
+                    {scene.id !== "custom" && (
+                      <>
+                        <button
+                          onClick={() => handleOpenManualProposals(scene)}
+                          className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                        >
+                          0 €
+                        </button>
+                        <button
+                          disabled={busyKey !== null}
+                          onClick={() => handleGenerateSectionBeats(scene)}
+                          className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                        >
+                          <Wand2 className="h-3 w-3" />
+                          {busyKey === `sec_${scene.id}`
+                            ? "Découpage…"
+                            : "Découper cette section (4–8s)"}
+                        </button>
+                      </>
+                    )}
+                    {items.length > 0 && (
+                      <button
+                        disabled={busyKey !== null}
+                        onClick={() => handleGenerateSectionSeries(scene, items)}
+                        className="flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                      >
+                        <Layers className="h-3 w-3" />
+                        {busyKey === `series_${scene.id}`
+                          ? "Codage…"
+                          : "Générer <Series> Remotion"}
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {p.generatedCode && (
-                  <div className="space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="truncate font-mono text-[10px] text-emerald-300">
-                        {p.savedPath ? `Sauvegardé : ${p.savedPath}` : `Code (${activeFormat})`}
+                {seriesRes && (
+                  <div className="space-y-1.5 rounded-xl border border-cyan-500/30 bg-zinc-950 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono text-[10px] text-cyan-300">
+                        Section complète &lt;Series&gt; : {seriesRes.saved_path}
                       </span>
                       <button
-                        onClick={() => handleCopyCode(p.sceneId, p.generatedCode || "")}
+                        onClick={() => handleCopy(`series_${scene.id}`, seriesRes.code)}
                         className="flex items-center gap-1 rounded-md bg-zinc-800 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-700"
                       >
-                        {copiedId === p.sceneId ? (
+                        {copiedId === `series_${scene.id}` ? (
                           <Check className="h-3 w-3 text-emerald-400" />
                         ) : (
                           <Copy className="h-3 w-3" />
                         )}
-                        {copiedId === p.sceneId ? "Copié !" : "Copier le code"}
+                        Copier
                       </button>
                     </div>
-                    <pre className="max-h-72 overflow-auto font-mono text-[11px] leading-relaxed text-zinc-300">
-                      {p.generatedCode}
+                    <pre className="max-h-60 overflow-auto font-mono text-[11px] text-zinc-300">
+                      {seriesRes.code}
                     </pre>
                   </div>
                 )}
-              </div>
+
+                {items.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-zinc-800 p-4 text-center text-[11px] text-zinc-500">
+                    Aucun plan 3D encore pour cette section. Clique sur{" "}
+                    <strong className="text-zinc-300">Découper cette section (4–8s)</strong>.
+                  </p>
+                ) : (
+                  <div className="grid gap-3">
+                    {items.map((beat, idx) => {
+                      const activeFormat =
+                        beat.codeFormat || (beat.engine === "blender-python" ? "py" : "tsx");
+                      return (
+                        <div
+                          key={beat.beatId}
+                          className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950/90 p-3.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-cyan-500/20 px-2 py-0.5 text-[10px] font-bold text-cyan-300">
+                                Plan {idx + 1}
+                              </span>
+                              <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
+                                {beat.engine}
+                              </span>
+                              <label className="flex items-center gap-1 text-[10px] text-zinc-400">
+                                Durée
+                                <input
+                                  type="number"
+                                  min={2}
+                                  max={20}
+                                  value={beat.durationSec}
+                                  onChange={(e) =>
+                                    updateBeat(beat.beatId, {
+                                      durationSec: Math.max(2, Number(e.target.value) || 5),
+                                    })
+                                  }
+                                  onBlur={() => persistBeats(beats)}
+                                  className="w-12 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-center font-mono text-[10px] text-white"
+                                />
+                                s
+                              </label>
+                              {beat.transition && (
+                                <span className="text-[10px] text-amber-300">
+                                  → {beat.transition}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              onClick={() => handleDeleteBeat(beat.beatId)}
+                              className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-red-400"
+                              title="Supprimer ce plan"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+
+                          <div>
+                            <label className="mb-1 block text-[10px] font-medium text-emerald-300">
+                              Morceau de phrase / argument illustré
+                            </label>
+                            <input
+                              value={beat.spokenExcerpt}
+                              onChange={(e) =>
+                                updateBeat(beat.beatId, { spokenExcerpt: e.target.value })
+                              }
+                              onBlur={() => persistBeats(beats)}
+                              placeholder="Ex: « En 30 secondes, TripoAI génère le mesh et sa texture… »"
+                              className="w-full rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-1.5 text-xs italic text-emerald-100 placeholder-zinc-600"
+                            />
+                          </div>
+
+                          <div className="grid gap-2 md:grid-cols-2">
+                            <input
+                              value={beat.conceptTitle}
+                              onChange={(e) =>
+                                updateBeat(beat.beatId, { conceptTitle: e.target.value })
+                              }
+                              onBlur={() => persistBeats(beats)}
+                              placeholder="Titre du concept 3D"
+                              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-white"
+                            />
+                            <input
+                              value={beat.tripoAssetIdea}
+                              onChange={(e) =>
+                                updateBeat(beat.beatId, { tripoAssetIdea: e.target.value })
+                              }
+                              onBlur={() => persistBeats(beats)}
+                              placeholder="Idée d'asset TripoAI (.glb)"
+                              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-cyan-200"
+                            />
+                            <input
+                              value={beat.cameraMove}
+                              onChange={(e) =>
+                                updateBeat(beat.beatId, { cameraMove: e.target.value })
+                              }
+                              onBlur={() => persistBeats(beats)}
+                              placeholder="Mouvement caméra"
+                              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200"
+                            />
+                            <input
+                              value={beat.lighting}
+                              onChange={(e) =>
+                                updateBeat(beat.beatId, { lighting: e.target.value })
+                              }
+                              onBlur={() => persistBeats(beats)}
+                              placeholder="Éclairage"
+                              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200"
+                            />
+                            <textarea
+                              rows={2}
+                              value={beat.promptDetails}
+                              onChange={(e) =>
+                                updateBeat(beat.beatId, { promptDetails: e.target.value })
+                              }
+                              onBlur={() => persistBeats(beats)}
+                              placeholder="Détails techniques de ce plan"
+                              className="rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-xs text-zinc-200 md:col-span-2"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <select
+                              value={activeFormat}
+                              onChange={(e) => {
+                                const fmt = e.target.value as "tsx" | "py";
+                                const next = beats.map((x) =>
+                                  x.beatId === beat.beatId ? { ...x, codeFormat: fmt } : x
+                                );
+                                persistBeats(next);
+                              }}
+                              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] text-white"
+                            >
+                              <option value="tsx">Remotion Three.js (.tsx)</option>
+                              <option value="py">Blender Python (.py)</option>
+                            </select>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => handleOpenManualBeatCode(beat)}
+                                className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                              >
+                                0 €
+                              </button>
+                              <button
+                                disabled={busyKey !== null}
+                                onClick={() => handleGenerateBeatCode(beat)}
+                                className="flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                              >
+                                <Code2 className="h-3 w-3" />
+                                {busyKey === beat.beatId ? "Codage…" : "Générer ce plan"}
+                              </button>
+                            </div>
+                          </div>
+
+                          {beat.generatedCode && (
+                            <div className="space-y-1 rounded-lg border border-zinc-800 bg-zinc-900 p-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate font-mono text-[10px] text-emerald-300">
+                                  {beat.savedPath || `Code (${activeFormat})`}
+                                </span>
+                                <button
+                                  onClick={() => handleCopy(beat.beatId, beat.generatedCode || "")}
+                                  className="flex items-center gap-1 rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700"
+                                >
+                                  {copiedId === beat.beatId ? (
+                                    <Check className="h-3 w-3 text-emerald-400" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  Copier
+                                </button>
+                              </div>
+                              <pre className="max-h-56 overflow-auto font-mono text-[11px] text-zinc-300">
+                                {beat.generatedCode}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             );
           })}
         </div>
@@ -537,17 +824,27 @@ export function Animations3DView({
           onClose={() => setManualModal(null)}
           onApply={async (pasted) => {
             try {
-              if (manualModal.mode === "proposals") {
-                await applyProposalsJson(pasted);
-                setStatus("Propositions 3D appliquées en Mode 0 € !");
-              } else if (manualModal.sceneId) {
+              if (manualModal.mode === "all_proposals") {
+                const parsed = JSON.parse(stripFence(pasted));
+                if (!Array.isArray(parsed)) throw new Error("Tableau JSON attendu.");
+                await persistBeats(normalizeBeats(parsed));
+                setStatus("Tous les plans 3D appliqués en Mode 0 € !");
+              } else if (manualModal.mode === "section_proposals" && manualModal.sceneId) {
+                const scene = storyboard.find((s) => s.id === manualModal.sceneId);
+                const parsed = JSON.parse(stripFence(pasted));
+                if (!Array.isArray(parsed)) throw new Error("Tableau JSON attendu.");
+                const sectionBeats = normalizeBeats(parsed, scene);
+                const others = beats.filter((b) => b.sceneId !== manualModal.sceneId);
+                await persistBeats([...others, ...sectionBeats]);
+                setStatus(`Plans 3D appliqués pour "${scene?.label || manualModal.sceneId}" !`);
+              } else if (manualModal.mode === "beat_code" && manualModal.beatId) {
                 const cleaned = stripFence(pasted);
-                const next = proposals.map((x) =>
-                  x.sceneId === manualModal.sceneId
+                const next = beats.map((x) =>
+                  x.beatId === manualModal.beatId
                     ? { ...x, codeFormat: manualModal.codeFormat, generatedCode: cleaned }
                     : x
                 );
-                await persistProposals(next);
+                await persistBeats(next);
                 setStatus("Code 3D appliqué en Mode 0 € !");
               }
               setManualModal(null);
