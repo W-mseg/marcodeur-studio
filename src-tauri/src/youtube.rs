@@ -34,11 +34,16 @@ pub fn get_auth_status(state: &AppState) -> Result<bool, String> {
     Ok(!token.trim().is_empty())
 }
 
+fn clean_secret(s: &str) -> String {
+    s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        .to_string()
+}
+
 /// Extrait (client_id, client_secret) depuis un fichier Google Cloud `client_secret.json`
 /// (compatible formats "installed" et "web").
 pub fn parse_client_secret_json(raw: &str) -> Result<(String, String), String> {
     let val: Value =
-        serde_json::from_str(raw).map_err(|e| format!("JSON Google OAuth invalide: {e}"))?;
+        serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|e| format!("JSON Google OAuth invalide: {e}"))?;
     let section = val
         .get("installed")
         .or_else(|| val.get("web"))
@@ -46,13 +51,13 @@ pub fn parse_client_secret_json(raw: &str) -> Result<(String, String), String> {
     let client_id = section
         .get("client_id")
         .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
+        .map(clean_secret)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Champ 'client_id' manquant.".to_string())?;
     let client_secret = section
         .get("client_secret")
         .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
+        .map(clean_secret)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Champ 'client_secret' manquant.".to_string())?;
     Ok((client_id, client_secret))
@@ -97,12 +102,19 @@ mod tests {
         assert!(url.contains("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fyoutube.upload"));
         assert!(url.contains("access_type=offline"));
     }
+
+    #[test]
+    fn test_clean_secret_strips_bom() {
+        assert_eq!(clean_secret("\u{feff} 225263898264-test \r\n"), "225263898264-test");
+        assert_eq!(clean_secret("\u{feff}GOCSPX-secret\u{feff}"), "GOCSPX-secret");
+    }
 }
 
 pub fn build_oauth_url(client_id: &str, redirect_uri: &str) -> String {
+    let cid = clean_secret(client_id);
     format!(
         "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent",
-        urlencoding::encode(client_id.trim()),
+        urlencoding::encode(&cid),
         urlencoding::encode(redirect_uri),
         urlencoding::encode(SCOPE),
     )
@@ -117,22 +129,18 @@ fn resolve_oauth_credentials(state: &AppState) -> Result<(String, String), Strin
         )
     };
 
-    let client_id = if !db_id.trim().is_empty() {
-        db_id.trim().to_string()
+    let db_id_clean = clean_secret(&db_id);
+    let client_id = if !db_id_clean.is_empty() {
+        db_id_clean
     } else {
-        option_env!("MARCODEUR_YOUTUBE_CLIENT_ID")
-            .unwrap_or("")
-            .trim()
-            .to_string()
+        clean_secret(option_env!("MARCODEUR_YOUTUBE_CLIENT_ID").unwrap_or(""))
     };
 
-    let client_secret = if !db_secret.trim().is_empty() {
-        db_secret.trim().to_string()
+    let db_secret_clean = clean_secret(&db_secret);
+    let client_secret = if !db_secret_clean.is_empty() {
+        db_secret_clean
     } else {
-        option_env!("MARCODEUR_YOUTUBE_CLIENT_SECRET")
-            .unwrap_or("")
-            .trim()
-            .to_string()
+        clean_secret(option_env!("MARCODEUR_YOUTUBE_CLIENT_SECRET").unwrap_or(""))
     };
 
     if client_id.is_empty() || client_secret.is_empty() {
