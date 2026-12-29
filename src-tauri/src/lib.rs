@@ -20,7 +20,7 @@ use gemini::{
     build_revision_prompt, build_script_prompt, generate_image, generate_text, strip_json_fence,
     test_api_key, AiTextResponse, GeneratedImageResponse,
 };
-use media::{ClipEntry, PrepReport, RenderResult};
+use media::{ClipEntry, OneClickRenderReport, PrepReport, RenderResult};
 use rusqlite::params;
 use skills::{build_ingestion_prompt, list_skills, read_skill, save_skill, seed_default_skills, SkillInfo};
 use std::collections::HashMap;
@@ -530,7 +530,7 @@ fn cmd_list_projects(state: State<'_, AppState>) -> Result<Vec<Project>, String>
         .prepare(
             "SELECT id, title, topic, status, script, storyboard_json, youtube_meta_json,
                     audio_path, words_json_path, clips_json, timeline_path, thumbnail_path,
-                    created_at, updated_at, animations_3d_json
+                    created_at, updated_at, animations_3d_json, faceless_mode
              FROM projects ORDER BY updated_at DESC",
         )
         .map_err(|e| format!("Prepare projects: {e}"))?;
@@ -576,6 +576,7 @@ fn cmd_create_project(
         created_at: now.clone(),
         updated_at: now,
         animations_3d_json: "[]".to_string(),
+        faceless_mode: false,
     })
 }
 
@@ -590,13 +591,16 @@ fn cmd_update_project(
     youtube_meta_json: String,
     clips_json: String,
     thumbnail_path: Option<String>,
+    faceless_mode: Option<bool>,
 ) -> Result<(), String> {
     let now = Utc::now().to_rfc3339();
     let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+    let faceless_int: Option<i64> = faceless_mode.map(|b| if b { 1 } else { 0 });
     conn.execute(
         "UPDATE projects
          SET title = ?1, topic = ?2, script = ?3, storyboard_json = ?4,
-             youtube_meta_json = ?5, clips_json = ?6, thumbnail_path = ?7, updated_at = ?8
+             youtube_meta_json = ?5, clips_json = ?6, thumbnail_path = ?7, updated_at = ?8,
+             faceless_mode = COALESCE(?10, faceless_mode)
          WHERE id = ?9",
         params![
             title,
@@ -607,11 +611,49 @@ fn cmd_update_project(
             clips_json,
             thumbnail_path,
             now,
-            id
+            id,
+            faceless_int
         ],
     )
     .map_err(|e| format!("Mise à jour projet: {e}"))?;
     Ok(())
+}
+
+#[tauri::command]
+fn cmd_set_project_faceless(
+    state: State<'_, AppState>,
+    project_id: String,
+    faceless_mode: bool,
+) -> Result<(), String> {
+    let now = Utc::now().to_rfc3339();
+    let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+    conn.execute(
+        "UPDATE projects SET faceless_mode = ?1, updated_at = ?2 WHERE id = ?3",
+        params![if faceless_mode { 1i64 } else { 0i64 }, now, project_id],
+    )
+    .map_err(|e| format!("Mise à jour mode Faceless: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn cmd_one_click_remote_render(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    primary_mode: String,
+    preferred_gpu: String,
+    auto_fallback: bool,
+    fallback_mode: String,
+) -> Result<OneClickRenderReport, String> {
+    media::one_click_remote_render(
+        &app,
+        &state,
+        &project_id,
+        &primary_mode,
+        &preferred_gpu,
+        auto_fallback,
+        &fallback_mode,
+    )
 }
 
 #[tauri::command]
@@ -905,6 +947,8 @@ pub fn run() {
             cmd_list_projects,
             cmd_create_project,
             cmd_update_project,
+            cmd_set_project_faceless,
+            cmd_one_click_remote_render,
             cmd_delete_project,
             cmd_build_script_prompt,
             cmd_generate_script,

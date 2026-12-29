@@ -82,6 +82,7 @@ export interface Project {
   created_at: string;
   updated_at: string;
   animations_3d_json: string;
+  faceless_mode: boolean;
 }
 
 export interface ClaudeCliStatus {
@@ -170,6 +171,19 @@ export interface PrepReport {
 export interface RenderResult {
   command: string;
   exit_code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface OneClickRenderReport {
+  timeline_path: string;
+  bundle_zip_path: string | null;
+  mode_used: string;
+  gpu_used: string;
+  used_fallback: boolean;
+  colab_url: string | null;
+  exit_code: number;
+  logs: string[];
   stdout: string;
   stderr: string;
 }

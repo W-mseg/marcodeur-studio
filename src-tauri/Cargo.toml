@@ -1,6 +1,6 @@
 [package]
 name = "marcodeur-studio"
-version = "0.1.6"
+version = "0.1.7"
 description = "Studio desktop tout-en-un pour la chaîne YouTube marcodeur (IA x Jeu Vidéo)"
 authors = ["marcodeur"]
 edition = "2021"

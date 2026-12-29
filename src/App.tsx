@@ -50,7 +50,7 @@ export default function App() {
   const [usage, setUsage] = useState<UsageSummary | null>(null);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("0.1.6");
+  const [appVersion, setAppVersion] = useState("0.1.7");
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
 
@@ -103,6 +103,7 @@ export default function App() {
       youtubeMetaJson: updated.youtube_meta_json,
       clipsJson: updated.clips_json,
       thumbnailPath: updated.thumbnail_path,
+      facelessMode: updated.faceless_mode,
     });
     setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
   }

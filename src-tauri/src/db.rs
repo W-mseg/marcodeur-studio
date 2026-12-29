@@ -54,6 +54,7 @@ pub struct Project {
     pub created_at: String,
     pub updated_at: String,
     pub animations_3d_json: String,
+    pub faceless_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,7 +148,8 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
             thumbnail_path TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            animations_3d_json TEXT NOT NULL DEFAULT '[]'
+            animations_3d_json TEXT NOT NULL DEFAULT '[]',
+            faceless_mode INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS ingestion_logs (
@@ -171,9 +173,13 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
     )
     .map_err(|e| format!("Création schéma SQLite: {e}"))?;
 
-    // Migration douce pour les bases existantes sans colonne animations_3d_json
+    // Migration douce pour les bases existantes sans colonne animations_3d_json / faceless_mode
     let _ = conn.execute(
         "ALTER TABLE projects ADD COLUMN animations_3d_json TEXT NOT NULL DEFAULT '[]'",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE projects ADD COLUMN faceless_mode INTEGER NOT NULL DEFAULT 0",
         [],
     );
     Ok(())
@@ -193,6 +199,9 @@ fn seed_defaults(conn: &Connection) -> Result<(), String> {
         ("affiliate_elevenlabs_url", "https://elevenlabs.io/ (remplace par ton lien affilié)"),
         ("remotion_dir", ""),
         ("render_mode", "colab"),
+        ("preferred_gpu", "auto"),
+        ("fallback_gpu_enabled", "true"),
+        ("fallback_render_mode", "colab"),
         ("remote_render_cmd", "echo \"Configure ta commande GPU du pote dans Réglages: {project_dir} {timeline_path}\""),
         ("aws_region", "eu-west-3"),
         ("aws_serve_url", ""),
@@ -361,6 +370,7 @@ pub fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
         animations_3d_json: row.get(14).unwrap_or_else(|_| "[]".to_string()),
+        faceless_mode: row.get::<_, i64>(15).unwrap_or(0) != 0,
     })
 }
 
