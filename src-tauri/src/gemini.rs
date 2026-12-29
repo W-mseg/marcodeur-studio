@@ -143,6 +143,89 @@ pub async fn generate_text(state: &AppState, prompt: &str, temperature: f32) -> 
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageMethod {
+    GenerateContent,
+    Predict,
+}
+
+fn image_model_priority(id: &str, method: &ImageMethod) -> u8 {
+    if *method == ImageMethod::GenerateContent {
+        if id.starts_with("gemini-3") && id.contains("image") {
+            0
+        } else if id.starts_with("gemini-2.5") && id.contains("image") {
+            1
+        } else if id.contains("flash") && id.contains("image") {
+            2
+        } else {
+            3
+        }
+    } else if id.contains("imagen-4") && id.contains("fast") {
+        4
+    } else if id.contains("imagen-4") {
+        5
+    } else {
+        6
+    }
+}
+
+/// Détecte dynamiquement les modèles capables de générer des images depuis `ListModels`.
+pub fn pick_image_candidates_from_models(models_json: &Value) -> Vec<(String, ImageMethod)> {
+    let mut found: Vec<(u8, String, ImageMethod)> = Vec::new();
+    if let Some(arr) = models_json.get("models").and_then(|v| v.as_array()) {
+        for m in arr {
+            let Some(full_name) = m.get("name").and_then(|n| n.as_str()) else {
+                continue;
+            };
+            let id = full_name.strip_prefix("models/").unwrap_or(full_name);
+            let methods: Vec<&str> = m
+                .get("supportedGenerationMethods")
+                .and_then(|v| v.as_array())
+                .map(|list| list.iter().filter_map(|x| x.as_str()).collect())
+                .unwrap_or_default();
+
+            if id.contains("image") && methods.contains(&"generateContent") {
+                let prio = image_model_priority(id, &ImageMethod::GenerateContent);
+                found.push((prio, id.to_string(), ImageMethod::GenerateContent));
+            } else if id.starts_with("imagen-") && methods.contains(&"predict") {
+                let prio = image_model_priority(id, &ImageMethod::Predict);
+                found.push((prio, id.to_string(), ImageMethod::Predict));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut out: Vec<(String, ImageMethod)> = Vec::new();
+    for (_, id, method) in found {
+        if !out.iter().any(|(existing, _)| existing == &id) {
+            out.push((id, method));
+        }
+    }
+    out
+}
+
+/// Extrait `(mime_type, base64)` depuis une réponse Gemini `:generateContent` multimodale.
+pub fn extract_inline_image_b64(val: &Value) -> Option<(String, String)> {
+    let parts = val.pointer("/candidates/0/content/parts")?.as_array()?;
+    for part in parts {
+        let inline = part.get("inlineData").or_else(|| part.get("inline_data"));
+        if let Some(data_obj) = inline {
+            if let Some(b64) = data_obj.get("data").and_then(|v| v.as_str()) {
+                if !b64.is_empty() {
+                    let mime = data_obj
+                        .get("mimeType")
+                        .or_else(|| data_obj.get("mime_type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("image/png")
+                        .to_string();
+                    return Some((mime, b64.to_string()));
+                }
+            }
+        }
+    }
+    None
+}
+
 pub async fn generate_image(
     state: &AppState,
     prompt: &str,
@@ -170,75 +253,154 @@ pub async fn generate_image(
         ));
     }
 
-    let model_name = if image_model.trim().is_empty() {
-        "imagen-3.0-generate-002".to_string()
-    } else {
-        image_model.trim().to_string()
-    };
+    let key = api_key.trim();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("Client HTTP: {e}"))?;
 
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model_name}:predict?key={}",
-        urlencoding::encode(api_key.trim())
-    );
-
-    let body = json!({
-        "instances": [
-            { "prompt": prompt }
-        ],
-        "parameters": {
-            "sampleCount": 1,
-            "aspectRatio": "16:9"
-        }
-    });
-
-    let client = reqwest::Client::new();
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Erreur réseau Imagen: {e}"))?;
-
-    let status = resp.status();
-    let json_val: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Réponse JSON Imagen invalide: {e}"))?;
-
-    if !status.is_success() {
-        let msg = json_val
-            .pointer("/error/message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Erreur inconnue (vérifie que ton compte API a accès à Imagen)");
-        return Err(format!("API Imagen ({status}): {msg}"));
-    }
-
-    let b64 = json_val
-        .pointer("/predictions/0/bytesBase64Encoded")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "Imagen n'a renvoyé aucune image.".to_string())?;
-
-    let bytes = BASE64
-        .decode(b64)
-        .map_err(|e| format!("Décodage base64 image: {e}"))?;
-
-    std::fs::create_dir_all(out_dir).map_err(|e| format!("Création dossier thumbnails: {e}"))?;
-    let file_path = out_dir.join(format!("bg_{}.png", Uuid::new_v4()));
-    std::fs::write(&file_path, &bytes).map_err(|e| format!("Sauvegarde image: {e}"))?;
-
-    // ~$0.03 par image Imagen 3
-    let estimated_eur = 0.03 * usd_to_eur;
+    // Construire la liste des modèles candidats (auto-découverte via ListModels)
+    let mut candidates: Vec<(String, ImageMethod)> = Vec::new();
+    let configured = image_model.trim();
+    if !configured.is_empty()
+        && configured != "auto"
+        && configured != "imagen-3.0-generate-002"
+        && configured != "imagen-3.0-generate-001"
     {
-        let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
-        log_usage(&conn, "imagen", &model_name, 0, 1, estimated_eur)?;
+        let method = if configured.starts_with("imagen-") {
+            ImageMethod::Predict
+        } else {
+            ImageMethod::GenerateContent
+        };
+        candidates.push((configured.to_string(), method));
     }
 
-    Ok(GeneratedImageResponse {
-        path: file_path.to_string_lossy().to_string(),
-        data_url: format!("data:image/png;base64,{b64}"),
-        model: model_name,
-        estimated_eur,
-    })
+    let list_url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models?key={}",
+        urlencoding::encode(key)
+    );
+    if let Ok(resp) = client.get(&list_url).send().await {
+        if let Ok(models_json) = resp.json::<Value>().await {
+            for cand in pick_image_candidates_from_models(&models_json) {
+                if !candidates.iter().any(|(existing, _)| existing == &cand.0) {
+                    candidates.push(cand);
+                }
+            }
+        }
+    }
+
+    // Fallbacks connus si ListModels n'est pas joignable ou incomplet
+    for (id, method) in [
+        ("gemini-2.5-flash-image".to_string(), ImageMethod::GenerateContent),
+        ("imagen-4.0-fast-generate-001".to_string(), ImageMethod::Predict),
+        ("imagen-4.0-generate-001".to_string(), ImageMethod::Predict),
+    ] {
+        if !candidates.iter().any(|(existing, _)| existing == &id) {
+            candidates.push((id, method));
+        }
+    }
+
+    let mut last_error = String::new();
+    for (model_name, method) in candidates {
+        let (url, body) = match method {
+            ImageMethod::GenerateContent => (
+                format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={}",
+                    urlencoding::encode(key)
+                ),
+                json!({
+                    "contents": [{ "parts": [{ "text": prompt }] }],
+                    "generationConfig": {
+                        "responseModalities": ["TEXT", "IMAGE"]
+                    }
+                }),
+            ),
+            ImageMethod::Predict => (
+                format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{model_name}:predict?key={}",
+                    urlencoding::encode(key)
+                ),
+                json!({
+                    "instances": [{ "prompt": prompt }],
+                    "parameters": {
+                        "sampleCount": 1,
+                        "aspectRatio": "16:9"
+                    }
+                }),
+            ),
+        };
+
+        let resp = match client.post(&url).json(&body).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_error = format!("{model_name} (réseau): {e}");
+                continue;
+            }
+        };
+        let status = resp.status();
+        let json_val: Value = match resp.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                last_error = format!("{model_name} (JSON): {e}");
+                continue;
+            }
+        };
+
+        if !status.is_success() {
+            let msg = json_val
+                .pointer("/error/message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Erreur inconnue");
+            last_error = format!("{model_name} ({status}): {msg}");
+            continue;
+        }
+
+        let extracted = match method {
+            ImageMethod::GenerateContent => extract_inline_image_b64(&json_val),
+            ImageMethod::Predict => json_val
+                .pointer("/predictions/0/bytesBase64Encoded")
+                .and_then(|v| v.as_str())
+                .map(|b| ("image/png".to_string(), b.to_string())),
+        };
+
+        let Some((mime, b64)) = extracted else {
+            last_error = format!("{model_name}: réponse sans image.");
+            continue;
+        };
+
+        let bytes = BASE64
+            .decode(&b64)
+            .map_err(|e| format!("Décodage base64 image ({model_name}): {e}"))?;
+
+        let ext = if mime.contains("jpeg") || mime.contains("jpg") {
+            "jpg"
+        } else if mime.contains("webp") {
+            "webp"
+        } else {
+            "png"
+        };
+
+        std::fs::create_dir_all(out_dir).map_err(|e| format!("Création dossier thumbnails: {e}"))?;
+        let file_path = out_dir.join(format!("bg_{}.{ext}", Uuid::new_v4()));
+        std::fs::write(&file_path, &bytes).map_err(|e| format!("Sauvegarde image: {e}"))?;
+
+        let estimated_eur = 0.03 * usd_to_eur;
+        {
+            let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+            log_usage(&conn, "image_gen", &model_name, 0, 1, estimated_eur)?;
+        }
+
+        return Ok(GeneratedImageResponse {
+            path: file_path.to_string_lossy().to_string(),
+            data_url: format!("data:{mime};base64,{b64}"),
+            model: model_name,
+            estimated_eur,
+        });
+    }
+
+    Err(format!(
+        "Aucun modèle image Google disponible pour cette clé ({last_error}). Tu peux utiliser « Copier le prompt (0 €) » dans Gemini Web ou importer un rendu TripoAI local."
+    ))
 }
 
 pub fn build_script_prompt(
@@ -380,5 +542,42 @@ pub fn strip_json_fence(raw: &str) -> &str {
         rest.trim_end_matches("```").trim()
     } else {
         trimmed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pick_image_candidates_and_extract() {
+        let models = json!({
+            "models": [
+                { "name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/imagen-4.0-generate-001", "supportedGenerationMethods": ["predict"] },
+                { "name": "models/imagen-4.0-fast-generate-001", "supportedGenerationMethods": ["predict"] },
+                { "name": "models/gemini-2.5-flash-image", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/gemini-3.1-flash-image", "supportedGenerationMethods": ["generateContent"] }
+            ]
+        });
+        let picked = pick_image_candidates_from_models(&models);
+        assert_eq!(picked[0], ("gemini-3.1-flash-image".to_string(), ImageMethod::GenerateContent));
+        assert_eq!(picked[1], ("gemini-2.5-flash-image".to_string(), ImageMethod::GenerateContent));
+        assert_eq!(picked[2], ("imagen-4.0-fast-generate-001".to_string(), ImageMethod::Predict));
+        assert_eq!(picked[3], ("imagen-4.0-generate-001".to_string(), ImageMethod::Predict));
+
+        let resp = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "text": "Voici l'image" },
+                        { "inlineData": { "mimeType": "image/jpeg", "data": "QUJD" } }
+                    ]
+                }
+            }]
+        });
+        let (mime, data) = extract_inline_image_b64(&resp).expect("inline image");
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(data, "QUJD");
     }
 }

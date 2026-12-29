@@ -53,7 +53,7 @@ export default function App() {
   const [usage, setUsage] = useState<UsageSummary | null>(null);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("0.1.8");
+  const [appVersion, setAppVersion] = useState("0.1.9");
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
 

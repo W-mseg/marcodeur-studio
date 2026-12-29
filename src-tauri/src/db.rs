@@ -195,7 +195,7 @@ fn seed_defaults(conn: &Connection) -> Result<(), String> {
     let default_settings: &[(&str, &str)] = &[
         ("gemini_api_key", ""),
         ("gemini_model", "gemini-3.5-flash-lite"),
-        ("gemini_image_model", "imagen-3.0-generate-002"),
+        ("gemini_image_model", "auto"),
         ("monthly_budget_eur", "5.00"),
         ("usd_to_eur", "0.92"),
         ("elevenlabs_api_key", ""),
@@ -226,13 +226,19 @@ fn seed_defaults(conn: &Connection) -> Result<(), String> {
         .map_err(|e| format!("Seed setting {k}: {e}"))?;
     }
 
-    // Migration auto : remplace les anciens modèles Gemini 2.5 dépréciés
+    // Migration auto : remplace les anciens modèles Gemini 2.5 / Imagen 3 dépréciés
     conn.execute(
         "UPDATE settings SET value = 'gemini-3.5-flash-lite'
          WHERE key = 'gemini_model' AND value IN ('gemini-2.5-flash', 'gemini-2.5-flash-lite', '')",
         [],
     )
     .map_err(|e| format!("Migration gemini_model: {e}"))?;
+    conn.execute(
+        "UPDATE settings SET value = 'auto'
+         WHERE key = 'gemini_image_model' AND value IN ('imagen-3.0-generate-002', 'imagen-3.0-generate-001', '')",
+        [],
+    )
+    .map_err(|e| format!("Migration gemini_image_model: {e}"))?;
 
     let default_sources: &[(&str, &str, &str)] = &[
         ("80.lv (3D & Game Art)", "https://80.lv/feed/", "rss"),
