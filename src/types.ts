@@ -83,6 +83,21 @@ export interface Project {
   updated_at: string;
   animations_3d_json: string;
   faceless_mode: boolean;
+  broll_plan_json: string;
+}
+
+export interface BrollShot {
+  id: string;
+  scene_id: string;
+  scene_label: string;
+  title: string;
+  target_type: "tripo" | "elevenlabs" | "web_scroll" | "custom_url";
+  url: string;
+  prompt_to_type: string;
+  duration_sec: number;
+  notes: string;
+  status: string;
+  clip_path: string | null;
 }
 
 export interface ClaudeCliStatus {
@@ -200,6 +215,7 @@ export type TabId =
   | "script"
   | "audio"
   | "animations3d"
+  | "broll"
   | "montage"
   | "miniatures"
   | "youtube"

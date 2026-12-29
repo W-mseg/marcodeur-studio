@@ -110,7 +110,7 @@ fn load_project(state: &AppState, project_id: &str) -> Result<Project, String> {
     conn.query_row(
         "SELECT id, title, topic, status, script, storyboard_json, youtube_meta_json,
                 audio_path, words_json_path, clips_json, timeline_path, thumbnail_path,
-                created_at, updated_at, animations_3d_json, faceless_mode
+                created_at, updated_at, animations_3d_json, faceless_mode, broll_plan_json
          FROM projects WHERE id = ?1",
         params![project_id],
         row_to_project,
@@ -621,7 +621,7 @@ pub fn one_click_remote_render(
     let mut colab_url = None;
     let mut exit_code = -1;
     let mut stdout = String::new();
-    let mut stderr = String::new();
+    let mut stderr;
 
     match try_execute_mode(
         app,

@@ -1,3 +1,4 @@
+mod broll_bot;
 mod claude_cli;
 mod db;
 mod elevenlabs;
@@ -345,6 +346,75 @@ fn cmd_save_project_animations_3d(
     Ok(())
 }
 
+#[tauri::command]
+async fn cmd_open_broll_login_browser(state: State<'_, AppState>) -> Result<String, String> {
+    broll_bot::open_login_browser(state.data_dir.clone()).await
+}
+
+#[tauri::command]
+fn cmd_build_broll_plan_prompt(
+    project_title: String,
+    full_script: String,
+    storyboard_json: String,
+    topic: String,
+) -> String {
+    broll_bot::build_broll_plan_prompt(&project_title, &full_script, &storyboard_json, &topic)
+}
+
+#[tauri::command]
+async fn cmd_generate_broll_plan(
+    state: State<'_, AppState>,
+    project_title: String,
+    full_script: String,
+    storyboard_json: String,
+    topic: String,
+    provider: String,
+) -> Result<String, String> {
+    let prompt = broll_bot::build_broll_plan_prompt(
+        &project_title,
+        &full_script,
+        &storyboard_json,
+        &topic,
+    );
+    if provider == "gemini" {
+        let resp = generate_text(&state, &prompt, 0.4).await?;
+        Ok(strip_json_fence(&resp.text).to_string())
+    } else {
+        let model = {
+            let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+            get_setting(&conn, "claude_cli_model")?
+        };
+        let raw = claude_cli::run_claude_prompt(prompt, Some(model)).await?;
+        Ok(strip_json_fence(&raw).to_string())
+    }
+}
+
+#[tauri::command]
+fn cmd_save_project_broll_plan(
+    state: State<'_, AppState>,
+    project_id: String,
+    broll_plan_json: String,
+) -> Result<(), String> {
+    let now = Utc::now().to_rfc3339();
+    let conn = state.db.lock().map_err(|_| "Verrou DB".to_string())?;
+    conn.execute(
+        "UPDATE projects SET broll_plan_json = ?1, updated_at = ?2 WHERE id = ?3",
+        params![broll_plan_json, now, project_id],
+    )
+    .map_err(|e| format!("Sauvegarde plan B-roll: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn cmd_record_broll_shot(
+    state: State<'_, AppState>,
+    project_id: String,
+    shot: broll_bot::BrollShot,
+    auto_click_generate: bool,
+) -> Result<String, String> {
+    broll_bot::record_broll_shot(&state, project_id, shot, auto_click_generate).await
+}
+
 // --- Sources & News Radar ---
 
 #[tauri::command]
@@ -530,7 +600,7 @@ fn cmd_list_projects(state: State<'_, AppState>) -> Result<Vec<Project>, String>
         .prepare(
             "SELECT id, title, topic, status, script, storyboard_json, youtube_meta_json,
                     audio_path, words_json_path, clips_json, timeline_path, thumbnail_path,
-                    created_at, updated_at, animations_3d_json, faceless_mode
+                    created_at, updated_at, animations_3d_json, faceless_mode, broll_plan_json
              FROM projects ORDER BY updated_at DESC",
         )
         .map_err(|e| format!("Prepare projects: {e}"))?;
@@ -577,6 +647,7 @@ fn cmd_create_project(
         updated_at: now,
         animations_3d_json: "[]".to_string(),
         faceless_mode: false,
+        broll_plan_json: "[]".to_string(),
     })
 }
 
@@ -930,6 +1001,11 @@ pub fn run() {
             cmd_build_3d_code_prompt,
             cmd_generate_3d_code,
             cmd_save_project_animations_3d,
+            cmd_open_broll_login_browser,
+            cmd_build_broll_plan_prompt,
+            cmd_generate_broll_plan,
+            cmd_save_project_broll_plan,
+            cmd_record_broll_shot,
             cmd_list_sources,
             cmd_add_source,
             cmd_delete_source,

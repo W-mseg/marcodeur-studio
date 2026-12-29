@@ -55,6 +55,7 @@ pub struct Project {
     pub updated_at: String,
     pub animations_3d_json: String,
     pub faceless_mode: bool,
+    pub broll_plan_json: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,7 +150,8 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             animations_3d_json TEXT NOT NULL DEFAULT '[]',
-            faceless_mode INTEGER NOT NULL DEFAULT 0
+            faceless_mode INTEGER NOT NULL DEFAULT 0,
+            broll_plan_json TEXT NOT NULL DEFAULT '[]'
         );
 
         CREATE TABLE IF NOT EXISTS ingestion_logs (
@@ -180,6 +182,10 @@ fn create_schema(conn: &Connection) -> Result<(), String> {
     );
     let _ = conn.execute(
         "ALTER TABLE projects ADD COLUMN faceless_mode INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE projects ADD COLUMN broll_plan_json TEXT NOT NULL DEFAULT '[]'",
         [],
     );
     Ok(())
@@ -371,6 +377,7 @@ pub fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         updated_at: row.get(13)?,
         animations_3d_json: row.get(14).unwrap_or_else(|_| "[]".to_string()),
         faceless_mode: row.get::<_, i64>(15).unwrap_or(0) != 0,
+        broll_plan_json: row.get(16).unwrap_or_else(|_| "[]".to_string()),
     })
 }
 
